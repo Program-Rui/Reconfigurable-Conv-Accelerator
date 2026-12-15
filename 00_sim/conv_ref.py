@@ -60,9 +60,16 @@ def pointwise_conv(x, w, stride=1, padding=0):
 
 
 def _windows(x, kernel, stride, padding):
+    """Sliding windows of shape (oh, ow, c, m, n); built by slicing so it works on old NumPy."""
     xp = np.pad(x.astype(np.int64), ((padding, padding), (padding, padding), (0, 0)))
-    win = np.lib.stride_tricks.sliding_window_view(xp, (kernel, kernel), axis=(0, 1))
-    return win[::stride, ::stride]  # shape (oh, ow, c, m, n)
+    h, w, c = x.shape
+    oh = out_size(h, kernel, stride, padding)
+    ow = out_size(w, kernel, stride, padding)
+    win = np.zeros((oh, ow, c, kernel, kernel), dtype=np.int64)
+    for m in range(kernel):
+        for n in range(kernel):
+            win[:, :, :, m, n] = xp[m:m + stride * oh:stride, n:n + stride * ow:stride, :]
+    return win
 
 
 def cross_check(mode, x, w, y, stride=1, padding=0):

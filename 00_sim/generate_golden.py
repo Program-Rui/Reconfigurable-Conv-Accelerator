@@ -13,7 +13,8 @@ Every case is checked three ways before any file is written:
   3. hardware-schedule model on the packed SRAM images (acc_model.emulate)
 
 Output layout is described in docs/test_vectors.md.
-Requires Python 3 and NumPy.
+Requires Python 3.6+ and NumPy (no newer-API dependency; output is identical on every
+machine because the data comes from the version-stable legacy RandomState).
 """
 import argparse
 import os
@@ -31,13 +32,15 @@ DEFAULT_OUT = os.path.join(SCRIPT_DIR, 'golden_data')
 
 
 def make_data(cfg, data_kind, seed):
-    rng = np.random.default_rng(seed)
+    # Legacy RandomState has a stream that NumPy keeps stable across versions,
+    # so every machine generates identical vectors for the same seed.
+    rng = np.random.RandomState(seed)
     lo, hi = -128, 127
 
     def draw(shape):
         if data_kind == 'extreme':
-            return rng.choice(np.array([lo, hi], dtype=np.int64), size=shape)
-        return rng.integers(lo, hi + 1, size=shape, dtype=np.int64)
+            return np.where(rng.randint(0, 2, size=shape) == 1, hi, lo).astype(np.int64)
+        return rng.randint(lo, hi + 1, size=shape).astype(np.int64)
 
     x = draw((cfg.h, cfg.w, cfg.cin))
     if cfg.mode == 'dw':
@@ -150,17 +153,32 @@ def main(argv=None):
             return 1
         print('PASS ' + summary_line(built[-1]))
 
+    checksum = data_checksum(built)
     if a.check_only:
-        print('ALL %d CASES PASSED (check only, nothing written)' % len(built))
+        print('ALL %d CASES PASSED (check only, nothing written), DATA CHECKSUM %08X' % (len(built), checksum))
         return 0
 
     for case in built:
         write_case(case, a.out)
     if not a.custom and not a.case:
         _write_lines(os.path.join(a.out, 'case_list.txt'), [c['name'] for c in built])
-        _write_lines(os.path.join(a.out, 'summary.txt'), [summary_line(c) for c in built])
-    print('ALL %d CASES PASSED, written to %s' % (len(built), a.out))
+        _write_lines(os.path.join(a.out, 'summary.txt'),
+                     [summary_line(c) for c in built] + ['DATA CHECKSUM %08X' % checksum])
+    print('ALL %d CASES PASSED, DATA CHECKSUM %08X, written to %s' % (len(built), checksum, a.out))
     return 0
+
+
+def data_checksum(built):
+    """CRC32 over every case's SRAM images and golden output.
+
+    Compare this value across machines to confirm identical test vectors.
+    """
+    crc = 0
+    for case in built:
+        words = case['ifmap_words'] + case['weight_words'] + [int(v) & 0xFFFFFFFF for v in case['y'].reshape(-1)]
+        crc = zlib.crc32(case['name'].encode(), crc)
+        crc = zlib.crc32(' '.join('%X' % v for v in words).encode(), crc)
+    return crc & 0xFFFFFFFF
 
 
 if __name__ == '__main__':

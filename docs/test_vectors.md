@@ -10,7 +10,7 @@
 | `acc_model.py` | 硬體常數、SRAM 排列（layout contract）、硬體排程行為模型 `emulate()` |
 | `test_cases.py` | 測試矩陣（21 個 case） |
 | `generate_golden.py` | CLI：產生並驗證測試向量 |
-| `golden_data/` | 產生的測試向量（**已 commit**，工作站不需 Python / NumPy 即可直接使用） |
+| `golden_data/` | 產生的測試向量（**不 commit**，列在 `.gitignore`；在工作站上產生，見 §3.1） |
 
 ## 2. 三重驗證
 每個 case 在寫檔前都必須通過以下檢查，任何一項失敗就不會寫出任何檔案：
@@ -28,9 +28,17 @@ python generate_golden.py --case pdf_std  # 只產生指定 case（可重複指�
 python generate_golden.py --check-only    # 只跑檢查，不寫檔
 python generate_golden.py --custom my_case --mode std --height 8 --width 8 --cin 8 --cout 8 --padding 1
 ```
-- 需求：Python 3、NumPy（`sliding_window_view` 需 NumPy ≥ 1.20）。
-- 亂數 seed 由 case 名稱的 CRC32 決定，可加 `--seed-offset` 位移；同一版程式重跑結果完全相同。
+- 需求：Python 3.6 以上、NumPy（不依賴新版 API）。
+- 亂數 seed 由 case 名稱的 CRC32 決定，可加 `--seed-offset` 位移。
+- 資料由 NumPy legacy `RandomState` 產生，這個亂數序列在各 NumPy 版本間保持不變，所以**任何機器產生的測資都完全相同**。
+- 結束時會印出 `DATA CHECKSUM`（所有 case 的 SRAM 映像與 golden 輸出的 CRC32），同時寫進 `summary.txt` 最後一行。目前版本的正確值為 **`492FFD9E`**；工作站產生後只要比對這個值，就能確認資料和開發端一致。
 - 資料範圍：`random` 為完整 INT8 [−128, 127]；`extreme` 只用 −128 與 127。
+
+### 3.1 在工作站產生
+- `01_rtl/run_rtl.sh` 會在 `00_sim/golden_data/case_list.txt` 不存在時**自動執行** `python3 generate_golden.py`。
+- 想強制重新產生（例如 pull 了新版產生器），在參數中加 `golden`：`bash run_rtl.sh <module> golden`。
+- 產生失敗（例如缺 numpy）只會印出 WARNING 並繼續編譯；不需要 golden 的 testbench 仍可執行。
+- 也可以手動執行：`cd 00_sim && python3 generate_golden.py`。
 
 ## 4. 輸出格式（`golden_data/<case>/`）
 | 檔案 | 內容 | 給誰用 |

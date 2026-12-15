@@ -10,6 +10,8 @@
 # $1 = top module name
 # $2 = optional: "nWave" to open waveform
 # $3 = optional: "clear" to delete old files
+# any of $2..$4 = optional: "golden" to regenerate ../00_sim/golden_data
+#                 (it is also generated automatically when missing)
 
 # 1. Clean up temporary simulation files if "clear" argument is provided
 if [[ "$1" == "clear" || "$2" == "clear" || "$3" == "clear" ]]; then
@@ -20,6 +22,16 @@ if [[ "$1" == "clear" || "$2" == "clear" || "$3" == "clear" ]]; then
         exit 0
     fi
     
+fi
+
+# 1b. Generate golden test vectors on this machine if they are missing,
+#     or always when the "golden" argument is given.
+GOLDEN_DIR=../00_sim/golden_data
+if [[ "$2" == "golden" || "$3" == "golden" || "$4" == "golden" || ! -f "$GOLDEN_DIR/case_list.txt" ]]; then
+    echo "Generating golden test vectors in $GOLDEN_DIR ..."
+    if ! (cd ../00_sim && set -o pipefail && python3 generate_golden.py | tail -n 1); then
+        echo "WARNING: golden generation failed (needs python3 + numpy); testbenches that read golden data will fail."
+    fi
 fi
 
 # 2. Prepare environment and file list
