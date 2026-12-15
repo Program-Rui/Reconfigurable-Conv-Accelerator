@@ -15,5 +15,5 @@ __pycache__/
 01_rtl/*.vpd
 01_rtl/*.vcd
 
-# Generated test vectors (run 00_sim/generate_golden.py, or let run_rtl.sh do it)
+# Generated test vectors (run 00_sim/gen_golden.sh)
 00_sim/golden_data/

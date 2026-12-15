@@ -10,6 +10,7 @@
 | `acc_model.py` | 硬體常數、SRAM 排列（layout contract）、硬體排程行為模型 `emulate()` |
 | `test_cases.py` | 測試矩陣（21 個 case） |
 | `generate_golden.py` | CLI：產生並驗證測試向量 |
+| `gen_golden.sh` | 工作站用的包裝腳本：檢查 python3 / numpy 後執行 `generate_golden.py` |
 | `golden_data/` | 產生的測試向量（**不 commit**，列在 `.gitignore`；在工作站上產生，見 §3.1） |
 
 ## 2. 三重驗證
@@ -35,10 +36,12 @@ python generate_golden.py --custom my_case --mode std --height 8 --width 8 --cin
 - 資料範圍：`random` 為完整 INT8 [−128, 127]；`extreme` 只用 −128 與 127。
 
 ### 3.1 在工作站產生
-- `01_rtl/run_rtl.sh` 會在 `00_sim/golden_data/case_list.txt` 不存在時**自動執行** `python3 generate_golden.py`。
-- 想強制重新產生（例如 pull 了新版產生器），在參數中加 `golden`：`bash run_rtl.sh <module> golden`。
-- 產生失敗（例如缺 numpy）只會印出 WARNING 並繼續編譯；不需要 golden 的 testbench 仍可執行。
-- 也可以手動執行：`cd 00_sim && python3 generate_golden.py`。
+- 產生測資與跑 RTL **分成兩個獨立腳本**：
+  - `00_sim/gen_golden.sh`：只負責產生並驗證測資（需要 python3 + numpy）。
+  - `01_rtl/run_rtl.sh`：只負責 VCS 編譯 / 模擬 / Verdi，不會產生測資。
+- 流程：先執行 `bash 00_sim/gen_golden.sh`（可在任何目錄下執行，參數會原樣傳給 `generate_golden.py`；預設用 `python3`，可用 `PYTHON=<interpreter>` 指定其他直譯器），確認最後一行的 `DATA CHECKSUM`，再到 `01_rtl/` 執行 `run_rtl.sh`。
+- pull 到新版產生器或 test case 後，要重新執行 `gen_golden.sh`。
+- 缺少 python3 或 numpy 時，`gen_golden.sh` 會印出 `ERROR` 並結束。
 
 ## 4. 輸出格式（`golden_data/<case>/`）
 | 檔案 | 內容 | 給誰用 |

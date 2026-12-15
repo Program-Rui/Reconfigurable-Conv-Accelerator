@@ -48,7 +48,8 @@
   - 最後一行為總結 banner（例如 `ALL 12 TESTS PASSED` / `3 OF 12 TESTS FAILED`）。
   - 避免逐 cycle 的大量 log；除錯 log 需以 plusarg 開關（預設關閉）。
 - Python golden model 可在本機執行驗證。
-- **測試向量在工作站產生，不 commit 進 repo**（`00_sim/golden_data/` 列於 `.gitignore`）：`run_rtl.sh` 在缺少測資時會自動執行產生器；產生器印出的 `DATA CHECKSUM` 用來確認工作站與開發端的資料一致。
+- **測試向量在工作站產生，不 commit 進 repo**（`00_sim/golden_data/` 列於 `.gitignore`）：以 `00_sim/gen_golden.sh` 產生，產生器印出的 `DATA CHECKSUM` 用來確認工作站與開發端的資料一致。
+- **腳本職責分離**：`00_sim/gen_golden.sh` 只產生測資；`01_rtl/run_rtl.sh` 只做 RTL 編譯 / 模擬 / 波形，不混入其他工作。
 
 ## 5. RTL 撰寫規範
 - RTL 使用 Verilog-2001 可合成寫法（`.v`）；testbench 使用 SystemVerilog（`.sv`）。
