@@ -1,163 +1,167 @@
-"""Generate signed convolution test vectors for an RTL testbench.
-Requires NumPy. Edit Parameter Settings, then run python generate_golden.py.
-Optional command-line arguments override settings. Hex: one two's-complement
-word per line, C-order (last index fastest). No bias or quantization.
+"""Generate golden test vectors for the reconfigurable convolution accelerator.
+
+Usage:
+  python generate_golden.py                    # all cases in test_cases.py
+  python generate_golden.py --case pdf_std     # selected cases (repeatable)
+  python generate_golden.py --custom my_case --mode std --height 8 --width 8 \
+                            --cin 8 --cout 8 --padding 1
+  python generate_golden.py --check-only       # run all checks, write nothing
+
+Every case is checked three ways before any file is written:
+  1. loop reference (conv_ref.reference)
+  2. einsum cross-check (conv_ref.cross_check)
+  3. hardware-schedule model on the packed SRAM images (acc_model.emulate)
+
+Output layout is described in docs/test_vectors.md.
+Requires Python 3 and NumPy.
 """
 import argparse
-from pathlib import Path
+import os
+import sys
+import zlib
+
 import numpy as np
 
-# ============================================================
-# Parameter Settings
-# ============================================================
-# Feature Map
-M = 8
-N = 8
-CIN = 8
-COUT = 8
+import acc_model as am
+import conv_ref
+from test_cases import CASES
 
-# Convolution
-K = 3
-STRIDE = 1
-PADDING = 1
-POINTWISE_PADDING = 0
-
-# Fixed design assumptions: signed INT8 input/weight, signed INT32 output.
-# Depth Multiplier = 1; Pointwise Kernel Size = 1.
-
-# Random Settings (inclusive bounds)
-INPUT_MIN = -128
-INPUT_MAX = 127
-WEIGHT_MIN = -8
-WEIGHT_MAX = 7
-SEED = 42
-
-# Output Settings
-OUT_DIR = 'golden_data'
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_OUT = os.path.join(SCRIPT_DIR, 'golden_data')
 
 
-def standard_conv(x, w, stride=1, padding=0):
-    h, n, cin = x.shape
-    kh, kw, wc, cout = w.shape
-    assert cin == wc
-    oh = (h + 2*padding - kh)//stride + 1
-    ow = (n + 2*padding - kw)//stride + 1
-    assert oh > 0 and ow > 0
-    x = np.pad(x.astype(np.int64), ((padding,padding),(padding,padding),(0,0)))
-    w = w.astype(np.int64)
-    y = np.zeros((oh, ow, cout), dtype=np.int64)
-    for i in range(oh):
-        for j in range(ow):
-            for o in range(cout):
-                for m in range(kh):
-                    for n in range(kw):
-                        for c in range(cin):
-                            y[i,j,o] += x[i*stride+m,j*stride+n,c] * w[m,n,c,o]
-    return y
+def make_data(cfg, data_kind, seed):
+    rng = np.random.default_rng(seed)
+    lo, hi = -128, 127
+
+    def draw(shape):
+        if data_kind == 'extreme':
+            return rng.choice(np.array([lo, hi], dtype=np.int64), size=shape)
+        return rng.integers(lo, hi + 1, size=shape, dtype=np.int64)
+
+    x = draw((cfg.h, cfg.w, cfg.cin))
+    if cfg.mode == 'dw':
+        w = draw((3, 3, cfg.cin))
+    else:
+        w = draw((cfg.k, cfg.k, cfg.cin, cfg.cout))
+    return x, w
 
 
-def depthwise_conv(x, w, stride=1, padding=0):
-    h, n, cin = x.shape
-    kh, kw, wc = w.shape  # Depth Multiplier = 1
-    assert cin == wc
-    oh = (h + 2*padding - kh)//stride + 1
-    ow = (n + 2*padding - kw)//stride + 1
-    assert oh > 0 and ow > 0
-    x = np.pad(x.astype(np.int64), ((padding,padding),(padding,padding),(0,0)))
-    w = w.astype(np.int64)
-    y = np.zeros((oh, ow, cin), dtype=np.int64)
-    for i in range(oh):
-        for j in range(ow):
-            for c in range(cin):
-                for m in range(kh):
-                    for n in range(kw):
-                        y[i,j,c] += x[i*stride+m,j*stride+n,c] * w[m,n,c]
-    return y
+def build_case(name, mode, h, w, cin, cout, pad, data_kind, seed_offset=0):
+    cfg = am.LayerConfig(mode, h, w, cin, cout, pad)
+    seed = (zlib.crc32(name.encode()) + seed_offset) & 0x7FFFFFFF
+    x, wt = make_data(cfg, data_kind, seed)
+
+    y_ref = conv_ref.reference(mode, x, wt, pad)
+    conv_ref.cross_check(mode, x, wt, y_ref, 1, pad)
+
+    ifmap_words = am.pack_ifmap(cfg, x)
+    weight_words = am.pack_weight(cfg, wt)
+    y_hw, stream = am.emulate(cfg, ifmap_words, weight_words)
+    np.testing.assert_array_equal(y_hw, y_ref)
+    assert len(stream) == cfg.num_pixels * cfg.num_oc_tiles
+
+    return {
+        'name': name, 'cfg': cfg, 'seed': seed, 'data_kind': data_kind,
+        'x': x, 'w': wt, 'y': y_ref,
+        'ifmap_words': ifmap_words, 'weight_words': weight_words,
+    }
 
 
-def pointwise_conv(x, w, stride=1, padding=0):
-    assert w.shape[:2] == (1,1) and x.shape[2] == w.shape[2]
-    x = np.pad(x.astype(np.int64), ((padding,padding),(padding,padding),(0,0)))
-    x = x[::stride, ::stride, :]
-    h, n, cin = x.shape
-    cout = w.shape[3]
-    return (x.reshape(-1,cin) @ w.reshape(cin,cout).astype(np.int64)).reshape(h,n,cout)
+def _write_lines(path, lines):
+    with open(path, 'w', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
 
 
-def save_data(path, data, bits):
-    values = data.ravel(order='C')
-    lo, hi = -(1 << (bits-1)), (1 << (bits-1))-1
-    if np.any(values < lo) or np.any(values > hi):
-        raise OverflowError(f'{path.name}: exceeds signed {bits}-bit range')
-    mask = (1 << bits)-1
-    digits = (bits+3)//4
-    path.with_suffix('.hex').write_text(''.join(f'{int(v)&mask:0{digits}X}\n' for v in values))
-    path.with_suffix('.txt').write_text(''.join(f'{int(v)}\n' for v in values))
+def write_case(case, out_dir):
+    cfg = case['cfg']
+    d = os.path.join(out_dir, case['name'])
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    mask32 = (1 << am.ACC_BITS) - 1
+    y_flat = case['y'].reshape(-1)          # HWC order: (oy*OW + ox)*Cout + oc
+
+    _write_lines(os.path.join(d, 'config.txt'), [cfg.config_line()])
+    _write_lines(os.path.join(d, 'ifmap_sram.hex'), ['%016X' % v for v in case['ifmap_words']])
+    _write_lines(os.path.join(d, 'weight_sram.hex'), ['%016X' % v for v in case['weight_words']])
+    _write_lines(os.path.join(d, 'golden_out.hex'), ['%08X' % (int(v) & mask32) for v in y_flat])
+    _write_lines(os.path.join(d, 'golden_out.txt'), ['%d' % int(v) for v in y_flat])
+    _write_lines(os.path.join(d, 'input_fmap.txt'), ['%d' % int(v) for v in case['x'].reshape(-1)])
+    _write_lines(os.path.join(d, 'weight.txt'), ['%d' % int(v) for v in case['w'].reshape(-1)])
+
+    w_shape = '(3, 3, Cin) HWC' if cfg.mode == 'dw' else '(K, K, Cin, Cout) HWIO'
+    _write_lines(os.path.join(d, 'README.txt'), [
+        'Case: %s' % case['name'],
+        'Layer: %s' % cfg.describe(),
+        'Data: %s, seed %d' % (case['data_kind'], case['seed']),
+        'config.txt: MODE H W CIN COUT PAD OH OW NUM_OUT WEIGHT_WORDS = %s' % cfg.config_line(),
+        'ifmap_sram.hex : %d x 64-bit words, addr = {cg, y, x}' % am.IFMAP_DEPTH,
+        'weight_sram.hex: %d x 64-bit words, %d used, consumption order' % (am.WEIGHT_DEPTH, cfg.weight_words),
+        'golden_out.hex : %d x 32-bit words, HWC (pixel*Cout + oc)' % (cfg.num_pixels * cfg.cout),
+        'input_fmap.txt : signed decimal, (H, W, Cin) HWC',
+        'weight.txt     : signed decimal, %s' % w_shape,
+        'Pixel tiles %d, channel tiles %d, reduction %d, MACs %d, est. cycles %d'
+        % (cfg.num_pixel_tiles, cfg.num_oc_tiles, cfg.red, cfg.macs, cfg.est_cycles),
+        'Checks: loop reference == einsum == SRAM-schedule model: PASS',
+    ])
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    for name, default in [('height',M),('width',N),('cin',CIN),('cout',COUT),
-                          ('kernel',K),('stride',STRIDE),('padding',PADDING),
-                          ('pointwise-padding',POINTWISE_PADDING),
-                          ('input-min',INPUT_MIN),('input-max',INPUT_MAX),
-                          ('weight-min',WEIGHT_MIN),('weight-max',WEIGHT_MAX),('seed',SEED)]:
-        p.add_argument('--'+name,type=int,default=default)
-    p.add_argument('--out',default=OUT_DIR)
-    a = p.parse_args()
-    if a.seed < 0:
-        p.error('Seed must be nonnegative.')
-    if min(a.height,a.width,a.cin,a.cout,a.kernel,a.stride) <= 0 or min(a.padding,a.pointwise_padding) < 0:
-        p.error('Dimensions and stride must be positive; padding must be nonnegative.')
-    if min(a.height,a.width)+2*a.padding < a.kernel:
-        p.error('Padded input must be at least as large as kernel.')
-    if not -128 <= a.input_min <= a.input_max <= 127:
-        p.error('Input range must fit signed 8-bit and min <= max.')
-    if not -128 <= a.weight_min <= a.weight_max <= 127:
-        p.error('Weight range must fit signed 8-bit and min <= max.')
-    # Conservative guard against overflow in the int64 reference accumulator.
-    bound = max(abs(a.input_min),abs(a.input_max))*max(abs(a.weight_min),abs(a.weight_max))*a.kernel**2*a.cin
-    if bound > np.iinfo(np.int64).max:
-        p.error('Worst-case accumulation exceeds int64 reference range.')
-    out = Path(a.out)
-    rng = np.random.default_rng(a.seed)
-    x = rng.integers(a.input_min,a.input_max+1,size=(a.height,a.width,a.cin),dtype=np.int64)
-    def rand_weight(shape):
-        return rng.integers(a.weight_min,a.weight_max+1,size=shape,dtype=np.int64)
-    ws = rand_weight((a.kernel,a.kernel,a.cin,a.cout))
-    wd = rand_weight((a.kernel,a.kernel,a.cin))
-    wp = rand_weight((1,1,a.cin,a.cout))
-    ys = standard_conv(x,ws,a.stride,a.padding)
-    yd = depthwise_conv(x,wd,a.stride,a.padding)
-    yp = pointwise_conv(x,wp,a.stride,a.pointwise_padding)
-    # Independent cross-checks.
-    xp = np.pad(x,((a.padding,a.padding),(a.padding,a.padding),(0,0)))
-    windows = np.lib.stride_tricks.sliding_window_view(xp,(a.kernel,a.kernel),axis=(0,1))[::a.stride,::a.stride]
-    np.testing.assert_array_equal(ys,np.einsum('ijcmn,mnco->ijo',windows,ws))
-    np.testing.assert_array_equal(yd,np.einsum('ijcmn,mnc->ijc',windows,wd))
-    np.testing.assert_array_equal(yp,standard_conv(x,wp,a.stride,a.pointwise_padding))
-    items = [('input_fmap',x,8),('standard_weight',ws,8),
-             ('standard_golden',ys,32),('depthwise_weight',wd,8),
-             ('depthwise_golden',yd,32),('pointwise_weight',wp,8),
-             ('pointwise_golden',yp,32)]
-    # Fail before writing any new files if the requested output width is too small.
-    for name,data,bits in items:
-        if np.any(data < -(1<<(bits-1))) or np.any(data > (1<<(bits-1))-1):
-            raise OverflowError(f'{name}: exceeds signed {bits}-bit range')
-    out.mkdir(parents=True,exist_ok=True)
-    lines = [f'Seed: {a.seed}',f'Stride: {a.stride}',
-             f'Standard/Depthwise padding: {a.padding}',f'Pointwise padding: {a.pointwise_padding}',
-             f'Input range: [{a.input_min}, {a.input_max}]',f'Weight range: [{a.weight_min}, {a.weight_max}]',
-             'Depth Multiplier: 1', 'Bias: none; activation: none; quantization: none',
-             'Hex: one two\'s-complement word per line; txt: signed decimal.',
-             'Input/output layout HWC; standard/pointwise weights HWIO; depthwise weights HWC.',
-             'Independent reference cross-check: PASS','']
-    for name,data,bits in items:
-        save_data(out/name,data,bits)
-        line = f'{name}: shape={data.shape}, words={data.size}, signed bits={bits}'
-        print(line)
-        lines.append(line)
-    (out/'README.txt').write_text('\n'.join(lines)+'\n')
+def summary_line(case):
+    cfg = case['cfg']
+    util = 100.0 * cfg.macs / (cfg.est_cycles * am.N * am.N)
+    return '%-12s %-40s tiles=%-4d red=%-4d macs=%-8d est_cycles=%-6d util=%5.1f%%' % (
+        case['name'], cfg.describe(), cfg.num_tiles, cfg.red, cfg.macs, cfg.est_cycles, util)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--out', default=DEFAULT_OUT, help='output directory (default: 00_sim/golden_data)')
+    p.add_argument('--case', action='append', default=[], help='case name from test_cases.py (repeatable)')
+    p.add_argument('--seed-offset', type=int, default=0, help='added to every per-case seed')
+    p.add_argument('--check-only', action='store_true', help='run all checks without writing files')
+    p.add_argument('--custom', metavar='NAME', help='generate one custom case with the options below')
+    p.add_argument('--mode', choices=sorted(am.MODE_CODE), default='std')
+    p.add_argument('--height', type=int, default=8)
+    p.add_argument('--width', type=int, default=8)
+    p.add_argument('--cin', type=int, default=8)
+    p.add_argument('--cout', type=int, default=8)
+    p.add_argument('--padding', type=int, default=1)
+    p.add_argument('--data', choices=['random', 'extreme'], default='random')
+    a = p.parse_args(argv)
+
+    if a.custom:
+        if a.custom in CASES:
+            p.error('custom name %r clashes with a predefined case' % a.custom)
+        specs = [(a.custom, (a.mode, a.height, a.width, a.cin, a.cout, a.padding, a.data))]
+    else:
+        names = a.case or list(CASES)
+        unknown = [n for n in names if n not in CASES]
+        if unknown:
+            p.error('unknown case(s): %s' % ', '.join(unknown))
+        specs = [(n, CASES[n]) for n in names]
+
+    # Build and verify everything first so a failure writes nothing.
+    built = []
+    for name, spec in specs:
+        try:
+            built.append(build_case(name, *spec, seed_offset=a.seed_offset))
+        except (AssertionError, ValueError) as e:
+            print('FAIL %s: %s' % (name, e))
+            return 1
+        print('PASS ' + summary_line(built[-1]))
+
+    if a.check_only:
+        print('ALL %d CASES PASSED (check only, nothing written)' % len(built))
+        return 0
+
+    for case in built:
+        write_case(case, a.out)
+    if not a.custom and not a.case:
+        _write_lines(os.path.join(a.out, 'case_list.txt'), [c['name'] for c in built])
+        _write_lines(os.path.join(a.out, 'summary.txt'), [summary_line(c) for c in built])
+    print('ALL %d CASES PASSED, written to %s' % (len(built), a.out))
+    return 0
+
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

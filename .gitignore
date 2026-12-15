@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# VCS / Verdi simulation outputs (01_rtl)
+01_rtl/csrc/
+01_rtl/simv*
+01_rtl/ucli.key
+01_rtl/run_rtl.f
+01_rtl/*.log
+01_rtl/fsdb/
+01_rtl/novas*
+01_rtl/verdiLog/
+01_rtl/*.fsdb
+01_rtl/*.vpd
+01_rtl/*.vcd
