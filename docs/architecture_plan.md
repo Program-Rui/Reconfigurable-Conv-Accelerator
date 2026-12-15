@@ -1,0 +1,371 @@
+# Reconfigurable Convolution Accelerator — 架構規劃文件
+
+> 狀態：**待審閱**（分支 `plan/architecture`）
+> 規格來源：`background.pdf`
+> 本文件確定後才開始 RTL 實作；任何變更需先更新本文件並經使用者同意。
+
+---
+
+## 0. 規格與已確認決策
+
+### 0.1 規格（`background.pdf` §2）
+| 項目 | 規格 |
+|---|---|
+| 卷積模式 | Standard、Depthwise（Depth Multiplier = 1）、Pointwise |
+| Dataflow | Output Stationary (OS) |
+| PE Array | 8×8 |
+| Kernel | 1×1（PW）、3×3（STD / DW） |
+| Stride | 1 |
+| Padding | 0、1（Zero Padding） |
+| 資料寬度 | Input INT8、Weight INT8、Accumulator INT32、Output INT32 |
+| Peak Throughput | 64 MACs/cycle |
+| 不含 | Bias、Activation、Re-quantization；Group / Dilated Conv（列為未來工作） |
+
+### 0.2 使用者已確認的設計決策
+| 項目 | 決策 |
+|---|---|
+| Depthwise 映射 | 先做 **方案 A（遮罩式）**，驗證後另開優化階段做 **方案 B（DW 專用資料流）** |
+| 頂層介面 | 內建輸入 buffer + Host 寫入埠 + config 暫存器，start 後自主完成整層 |
+| 輸入 buffer | **SRAM macro**（ifmap、weight 各一顆單埠 SRAM） |
+| 實作目標 | DC 合成 + APR，製程 **ADFP TSMC 16nm**；**最小面積、最高頻率** |
+| PE | **單級**（乘法與累加同一 cycle） |
+| 輸出 | **串流輸出**，不放 ofmap SRAM |
+| 最大層尺寸 | H, W ≤ 16；Cin, Cout ≤ 32 |
+| 驗證環境 | 使用者於工作站跑 VCS，以截圖回報；本機僅執行 Python golden model |
+
+---
+
+## 1. 頂層架構
+
+```
+                 +-----------------------------------------------------------------+
+ host_ifmap_* -->| IFMAP SRAM  (1-port, 64b x 1024)                                |
+                 |      | Q (64b)                                                  |
+                 |      v                                                          |
+                 |  ifmap_feeder : round-robin addr gen + 8 row word regs (64b)    |
+                 |      | 8 x INT8 + 8 x first  (left edge, skew built-in)         |
+                 |      v                                                          |
+ host_weight_* ->| WEIGHT SRAM (1-port, 64b x 1152)                                |
+                 |      | Q (64b)                                                  |
+                 |      v                                                          |
+                 |  weight_feeder : step counter addr + DW one-hot mask + skew     |
+                 |      | 8 x INT8 (top edge)                                      |
+                 |      v                                                          |
+ cfg_* / start ->|  conv_ctrl (tile loops, FSM)  --ctrl-->  pe_array (8x8 OS)      |
+ busy / done  <--|                                              | drain (bottom)   |
+                 +----------------------------------------------|------------------+
+                                                                v
+                                          out_valid / out_data[255:0] / out_pixel / ...
+```
+
+### 1.1 模組清單
+| 模組 | 檔案 | 說明 |
+|---|---|---|
+| `conv_acc_top` | `01_rtl/rtl/conv_acc_top.v` | 頂層，連接 SRAM、feeder、陣列、控制器 |
+| `conv_ctrl` | `01_rtl/rtl/conv_ctrl.v` | config 鎖存、tile 迴圈、FSM、drain / 輸出控制 |
+| `ifmap_feeder` | `01_rtl/rtl/ifmap_feeder.v` | ifmap 位址產生、zero padding、row word 暫存器 |
+| `weight_feeder` | `01_rtl/rtl/weight_feeder.v` | weight 位址計數、DW 遮罩、column skew |
+| `pe_array` | `01_rtl/rtl/pe_array.v` | 8×8 PE 網格（參數化 N） |
+| `pe` | `01_rtl/rtl/pe.v` | 單級 MAC PE（取代 HW2 版本） |
+| `sram_sp_wrapper` | `01_rtl/rtl/sram_sp_wrapper.v` | 單埠 SRAM wrapper（合成時實例化 ADFP macro） |
+| `sram_sp_model` | `01_rtl/sim_model/sram_sp_model.v` | SRAM 行為模型（僅模擬） |
+
+HW2 遺留檔（`pe.v`、`SA.v`、`tb_pe_sa.sv`）於 P2 移至 `01_rtl/legacy/`，不再編譯（避免與新 `pe` 同名衝突），保留作參考。
+
+---
+
+## 2. 統一運算映射（OS）
+
+### 2.1 卷積 → 矩陣乘法
+三種卷積都可視為「輸出 pixel × 輸出 channel × 歸約維度」：
+
+| 模式 | 輸出 pixel 數 P | 輸出 channel | 歸約維度 |
+|---|---|---|---|
+| Standard | OH·OW | Cout | (m, n, c)，長度 K²·Cin |
+| Pointwise | H·W | Cout | c，長度 Cin |
+| Depthwise | OH·OW | Cin | (m, n)，長度 K²（各 channel 獨立） |
+
+其中 OH = H + 2·pad − K + 1、OW = W + 2·pad − K + 1（stride = 1）。
+
+### 2.2 陣列映射
+- **Row r（0..7）** = tile 內第 r 個輸出 pixel，p = 8·pt + r，pixel 以 `oy·OW + ox` 扁平化編號，**可跨輸出列**（OW < 8 時不浪費 row）。p ≥ P 的 row 餵 0（padding slot）。
+- **Column c（0..7）** = tile 內第 c 個輸出 channel，oc = 8·cot + c；oc ≥ Cout 的 column 權重為 0。
+- **時間** = 歸約步 s。PE(r, c) 在 cycle `s + r + c`（相對於 tile 起點）處理第 s 步。
+
+### 2.3 歸約迴圈順序（所有模式共用）
+```
+for cg   in 0 .. CG-1        // input-channel group of 8, CG = ceil(Cin / 8)
+  for m  in 0 .. K-1
+    for n in 0 .. K-1
+      for c_lo in 0 .. 7     // channel inside the group (innermost)
+        s = ((cg*K + m)*K + n)*8 + c_lo
+```
+- **channel 最內層、組大小固定 8**：這是 ifmap SRAM round-robin 無衝突的前提（§4）。
+- Cin 不是 8 的倍數時，最後一組多出的 channel 以 0 補齊（由 feeder 遮罩，§4.5）。
+- 每 8 個 step 構成一個 **macro-step** k = (cg, m, n)。
+
+| 模式 | 歸約長度 RED | 說明 |
+|---|---|---|
+| PW | 8·CG | K = 1 |
+| STD | 9·8·CG | K = 3 |
+| DW（方案 A） | 9·8 | 每個 channel tile 只歸約自己那一組 cg |
+
+### 2.4 Tile 迴圈
+- STD / PW：`for pt in 0..PT-1, for cot in 0..COT-1`，PT = ceil(P/8)、COT = ceil(Cout/8)。
+- DW：`for pt in 0..PT-1, for cg in 0..CG-1`（輸出 channel tile = 輸入 channel group）。
+
+### 2.5 Depthwise 方案 A（遮罩式）
+- DW 等價於權重為 block-diagonal 的 Standard conv：
+  `W'(m, n, cin, oc) = (cin == oc) ? W_dw(m, n, oc) : 0`，在 8-channel 組內計算。
+- 歸約步 s = (m, n, c_lo) 時，column j 只有在 `c_lo == j` 時拿到 `W_dw(m, n, 8·cg + j)`，其餘為 0。
+- ifmap 路徑與 STD **完全相同**；PE 與陣列**不需為 DW 修改**。
+- 代價：DW 利用率約 1/8。方案 B（§10）為後續優化。
+
+---
+
+## 3. PE 與 PE Array
+
+### 3.1 PE（單級 MAC）
+| Port | 方向 | 寬度 | 說明 |
+|---|---|---|---|
+| `clk`, `rst_n` | in | 1 | |
+| `ifmap_in` / `ifmap_out` | in / out | 8（signed） | 由左往右傳 |
+| `first_in` / `first_out` | in / out | 1 | tile 起始標記，與 ifmap 同步往右傳 |
+| `weight_in` / `weight_out` | in / out | 8（signed） | 由上往下傳 |
+| `drain` | in | 1 | 排空模式 |
+| `acc_in` | in | 32 | 來自上方 PE 的 acc（drain 用；row 0 接 0） |
+| `acc_out` | out | 32（signed） | 本 PE 的 acc |
+
+行為（每個 posedge）：
+```
+ifmap_out  <= ifmap_in;          // always shift, no enable
+first_out  <= first_in;
+weight_out <= weight_in;
+if (drain)         acc <= acc_in;              // shift down toward bottom edge
+else if (first_in) acc <= ifmap_in * weight_in; // start new output
+else               acc <= acc + ifmap_in * weight_in;
+```
+- 乘法 8b × 8b signed → 16b，sign-extend 至 32b，32b 累加（wrap-around；規格範圍內最大 |sum| = 128·128·9·32 ≈ 4.7M < 2³¹，不會溢位）。
+- **面積 / 頻率設計重點**：
+  - 資料暫存器無 enable：tile 之間串流 0，不需 enable mux，也沒有 64 個 PE 的全域 enable 扇出。
+  - `first` 隨資料 systolic 傳遞，取代全域 clear：無全域 clear 扇出，也不需要額外的清除 cycle。
+  - 重置：`ifmap_out`、`first_out`、`weight_out` 帶非同步重置；`acc` 不重置（由 `first` 覆寫），可省面積。
+- 每 PE 暫存器：8 + 1 + 8 + 32 = 49 flops。
+- 預期 critical path：8×8 乘法 + 32b 加法 + 3:1 mux。
+
+### 3.2 PE Array
+- 參數 `N = 8`、`DATA_WIDTH = 8`、`ACC_WIDTH = 32`，以 generate 建構 N×N。
+- 左緣輸入：`ifmap_left[N*8-1:0]`、`first_left[N-1:0]`。
+- 上緣輸入：`weight_top[N*8-1:0]`。
+- 底緣輸出：`acc_bottom[N*32-1:0]`（row N−1 的 acc，drain 時依序輸出各 row）。
+- `drain` 為全域訊號（每 tile 只切換一次；合成可複製 buffer）。
+
+---
+
+## 4. IFMAP SRAM 與 `ifmap_feeder`
+
+### 4.1 SRAM 組織
+- 單埠 SRAM，**word = 64 bits = 同一 pixel、同一 channel group 的 8 個 INT8 channel**（byte i = channel 8·cg + i，little-endian byte order）。
+- 位址 = `{cg[1:0], y[3:0], x[3:0]}`，深度 4 × 16 × 16 = **1024**，容量 8 KB。
+- 純 bit 拼接，**無乘法**；小於最大尺寸的層只是不用到部分位址。
+
+### 4.2 Round-robin 讀取（無衝突）
+- 每個 row 在一個 macro-step 內連續消耗 8 個 channel → 每 8 cycle 才需要一個新 word。
+- Row r 的資料天生比 row r−1 晚 1 cycle（skew）→ 8 個 row 的取用時間互相錯開。
+- 因此 **cycle t 只服務 row (t mod 8)**，單埠 SRAM 每 cycle 剛好讀 1 次，**永遠不衝突**，也不需要複製 buffer。
+
+### 4.3 Row word 暫存器（skew 自然產生）
+- 每 row 一個 64b 暫存器（共 8 × 64 = 512 flops）。
+- 載入新 word 後，每 cycle 右移 8 bits，低位 byte 送到陣列左緣 → row r 的 channel 串流自然延遲 r cycle，**不需額外 skew delay line**。
+- 同時輸出 `first`：row r 在 macro-step 0、c_lo = 0 那個 cycle 拉高。
+
+### 4.4 共享位址產生器
+- 單一組位址邏輯，以 round-robin 時分多工服務 8 個 row。
+- 每 row 保存輸出座標 `(oy_r, ox_r)`（8 × 8 bits）與 `valid_r`（p < P）。
+- 輸入座標：`iy = oy_r + m − pad`、`ix = ox_r + n − pad`。
+- 越界（`iy ∉ [0, H)` 或 `ix ∉ [0, W)`，即 zero padding）或 `!valid_r` → **不啟動 SRAM**（`CEB = 1`，省功耗），row 載入 0。
+- **Row 座標求法（無除法器）**：每個 tile 的第一輪 round-robin 中，row r 的座標由 row r−1 的座標 +1 得到（`ox + 1 == OW` 時換列）；row 0 接續上一個 tile 的 row 7。座標存起來後，後續 macro-step 重複使用。
+
+### 4.5 Channel 遮罩
+- SRAM Q 與 row 暫存器之間有一個**共享** byte mask：最後一組 cg 中 `8·cg + i ≥ Cin` 的 byte 清為 0。
+- 保證 SRAM 中未初始化的值（模擬時為 X）不會進入陣列。
+
+### 4.6 時序（相對於 tile 的 feed 起點，實作時以 TB 精確驗證）
+- Row r 在 cycle `8k + c_lo + r` 送出 macro-step k 的第 c_lo 個 channel。
+- 取 (row r, macro-step k) 的 SRAM 讀取於 cycle `8k + r − 2` 發出（SRAM 1 cycle latency + 1 cycle 載入）。
+- 也就是在 cycle t，位址產生器服務 row `(t + 2) mod 8`、macro-step `floor((t + 2) / 8)`。
+
+---
+
+## 5. WEIGHT SRAM 與 `weight_feeder`
+
+### 5.1 SRAM 組織（layout contract，由 Python generator 產生）
+- 單埠 SRAM，**word = 64 bits**，深度 **1152**（= 4 cot × 9 taps × 32 channels），容量 9 KB。
+
+| 模式 | word 內容（byte j） | word 順序（位址遞增） | 該層使用 word 數 |
+|---|---|---|---|
+| STD | `W(m, n, cin, oc = 8·cot + j)` | `cot → cg → m → n → c_lo`（與 §2.3 消耗順序一致） | COT · 9 · 8·CG |
+| PW | `W(0, 0, cin, oc = 8·cot + j)` | `cot → cg → c_lo` | COT · 8·CG |
+| DW | `W_dw(m, n, c = 8·cg + j)` | `cg → m → n` | CG · 9 |
+
+- 超出 Cin / Cout 的位置一律填 0（由 generator 保證）。
+- 位址 = `tile_base + step_counter`，`tile_base` 在換 tile 時以加法累進 → **只需計數器與加法器，無乘法**。
+
+### 5.2 讀取方式
+- STD / PW：每個歸約步讀 1 個 word（每 cycle 1 次）。
+- DW：同一 macro-step 的 8 個 cycle 重複讀同一個位址（不加 64b 保持暫存器，以省面積），再以 one-hot mask 只保留 byte `c_lo`。
+
+### 5.3 Column skew
+- Column c 需延遲 c cycle → 三角形延遲暫存器，共 0 + 1 + … + 7 = 28 bytes = **224 flops**。
+- 時序：歸約步 s 的 word 於 cycle `s − 1` 發出讀取，cycle s 得到資料，column c 於 `s + c` 進入陣列上緣；ifmap row r 於 `s + r` 進入左緣 → 在 PE(r, c) 於 `s + r + c` 相遇。
+
+---
+
+## 6. Drain 與輸出串流
+
+### 6.1 Drain
+- 最後一步 s = RED − 1 於 cycle `RED − 1 + 14` 到達 PE(7, 7)；之後 `drain` 拉高 8 個 cycle。
+- Drain 時 acc 往下移，底列（row 7）每 cycle 輸出一個 row：第 d 個 drain cycle 輸出原 row `7 − d`，也就是 pixel `8·pt + 7 − d`。
+- 選擇「往下」drain 的原因：row r 在 drain 第 r cycle 後就不再被使用，後續的 tile overlap 優化（§10）可以直接在這個基礎上進行。
+
+### 6.2 輸出介面（無 backpressure，接收端每 cycle 都必須能接收）
+| Port | 寬度 | 說明 |
+|---|---|---|
+| `out_valid` | 1 | 本 cycle 輸出有效（padding slot p ≥ P 不輸出） |
+| `out_data` | 256 | lane j = INT32 結果，對應 oc = `out_oc_base + j` |
+| `out_lane_mask` | 8 | lane j 有效 ⇔ oc < Cout（DW：oc < Cin） |
+| `out_pixel` | 8 | 扁平化輸出 pixel 編號 `oy·OW + ox` |
+| `out_oc_base` | 6 | 8·cot（DW 為 8·cg） |
+| `out_last` | 1 | 整層最後一筆輸出 |
+
+- 接收端可直接計算 HWC 位址 `out_pixel · Cout + out_oc_base + j`。
+- 備註：256-bit 輸出埠在 block-level APR 是可行的；如果之後要放 IO pad，再評估改成序列化輸出。
+
+---
+
+## 7. 控制器與 Host 介面
+
+### 7.1 Config（`start` 時鎖存）
+| Port | 寬度 | 範圍 / 編碼 |
+|---|---|---|
+| `cfg_mode` | 2 | 0 = STD、1 = DW、2 = PW |
+| `cfg_h`, `cfg_w` | 5 | 1..16 |
+| `cfg_cin`, `cfg_cout` | 6 | 1..32（DW 忽略 `cfg_cout`） |
+| `cfg_pad` | 1 | 0 / 1（PW 必須為 0） |
+
+- K 由 mode 推得（PW → 1，其他 → 3）。
+- 非法組合（例如 H + 2·pad < K）由 Host 負責避免，不加硬體檢查（省面積）；testbench 會 assert。
+
+### 7.2 Host SRAM 寫入埠（僅 `busy == 0` 時有效）
+| Port | 寬度 |
+|---|---|
+| `host_ifmap_we`, `host_ifmap_addr`, `host_ifmap_wdata` | 1, 10, 64 |
+| `host_weight_we`, `host_weight_addr`, `host_weight_wdata` | 1, 11, 64 |
+
+- 與引擎共用 SRAM 單埠，以 mux 切換；`busy` 時忽略 Host 寫入。
+
+### 7.3 控制埠
+- `start`（idle 時的 1-cycle pulse）、`busy`、`done`（整層完成的 1-cycle pulse）。
+
+### 7.4 FSM
+```
+IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> DRAIN (8 cycles)
+                  ^                                                                  |
+                  +------------------------ next tile -------------------------------+
+                                                     last tile --> DONE (pulse) --> IDLE
+```
+- FEED：feeder 依 §4 / §5 的時序發出 SRAM 讀取。
+- FLUSH：等待最後的資料抵達 PE(7, 7)（2N − 2 + SRAM 延遲）。
+- DRAIN：8 cycle，同時驅動輸出串流。
+- 計數器：`step`（歸約步）、`pt`、`cot/cg`，皆為簡單遞增計數。
+
+---
+
+## 8. 效能估算（baseline，tile ≈ RED + 24 cycles）
+
+| 測例 | tiles | RED | 總 cycles（估） | MACs | MACs/cycle | 利用率 |
+|---|---|---|---|---|---|---|
+| PDF STD 5×5×4→8, pad 0 | 2 | 72 | ≈ 192 | 2592 | 13.5 | 21% |
+| PDF DW 5×5×4, pad 0 | 2 | 72 | ≈ 192 | 324 | 1.7 | 3% |
+| PDF PW 5×5×4→8 | 4 | 8 | ≈ 128 | 800 | 6.3 | 10% |
+| STD 8×8×8→8, pad 1 | 8 | 72 | ≈ 768 | 36864 | 48 | 75% |
+| STD 16×16×32→32, pad 1 | 128 | 288 | ≈ 39936 | 2359296 | 59 | 92% |
+
+- 小層的利用率主要受限於每 tile 固定開銷（skew 14 + drain 8 + 延遲 2），以及 Cin 小於 8 時補 0 的浪費。
+- 大層接近峰值，符合「面積優先」的取捨；之後由 §10 的優化改善。
+
+---
+
+## 9. 合成 / APR 考量（ADFP TSMC 16nm）
+
+- **SRAM macro**：`sram_sp_wrapper` 以參數 `DEPTH`、`WIDTH` 選擇 macro。預期 ADFP 單埠 SRAM 的介面為 `CLK / CEB / WEB / A / D / BWEB / Q`（另有 `RTSEL`、`WTSEL` 等 timing 腳位，接固定值）。
+  - **待使用者確認**：memory compiler 可產生的 macro 名稱，以及 64 × 1024、64 × 1152 是否為合法組態（若 1152 不支援，改用 2048 深度或拆成兩顆 macro）。
+- 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
+- 位址路徑只有拼接、計數器、小型比較器 → critical path 預期為 PE 的乘加。
+- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512 + 224 + 小型座標暫存器；兩顆 SRAM 共 17 KB。
+- SDC 初始時脈週期在合成階段掃描決定（P5）。
+
+---
+
+## 10. 後續優化（P6，各自先開 `plan/*` 規劃）
+
+1. **DW 方案 B（DW 專用資料流）**：DW 模式下改成 ifmap 沿 column 往下 shift、weight 以 column broadcast；column = channel，row = 同一輸出列上的連續 pixel。ifmap SRAM 的 word 格式（一個 pixel 的 8 個 channel）剛好可以每 cycle 餵 8 個 column，不需要改 SRAM 排列。預估 DW 利用率由約 12.5% 提升到約 30%。
+2. **Tile overlap**：以 per-column 對角 drain，讓下一個 tile 的 feed 與 drain 重疊 → tile 週期由 RED + 24 降為約 RED + 8。
+3. 視合成結果評估：PE 兩級 pipeline、clock gating、縮減 accumulator 寬度（需與規格比對）。
+
+---
+
+## 11. 驗證策略
+
+### 11.1 Python golden model（`00_sim/`）
+- 擴充 `generate_golden.py`：
+  - 保留既有三種卷積的 NumPy reference 與交叉檢查。
+  - 新增多 test case 輸出（`00_sim/golden_data/<case>/`）：`config.txt`、`ifmap_sram.hex`（64b word，§4.1 排列）、`weight_sram.hex`（§5.1 排列）、`golden_out.hex`（HWC INT32）。
+  - 新增 layout 自我檢查：用 Python 依 SRAM 排列與 §2.3 迴圈重算一次卷積，必須和 reference 一致。
+
+### 11.2 RTL testbench（`01_rtl/tb/`）
+| TB | 對象 | 重點 |
+|---|---|---|
+| `tb_pe` | `pe` | first / 累加 / drain / 重置、INT8 極值 |
+| `tb_pe_array` | `pe_array` | 手動餵 skew 資料，比對矩陣乘法結果 |
+| `tb_ifmap_feeder` | `ifmap_feeder` + SRAM model | 位址序列、zero padding、跨列、Cin 遮罩 |
+| `tb_weight_feeder` | `weight_feeder` + SRAM model | 位址序列、DW one-hot、skew |
+| `tb_conv_acc_top` | 全系統 | Host 載入 → start → 收集輸出 → 與 golden 比對 |
+
+- 輸出格式遵守 `CLAUDE.md` §4（每 case 一行、最後總結 banner），方便截圖回報。
+
+### 11.3 Test matrix
+| Case | 模式 | 尺寸 | pad | 目的 |
+|---|---|---|---|---|
+| pdf_std | STD | 5×5×4 → 8 | 0 | PDF 範例 |
+| pdf_dw | DW | 5×5×4 | 0 | PDF 範例 |
+| pdf_pw | PW | 5×5×4 → 8 | 0 | PDF 範例 |
+| base_std / dw / pw | 三種 | 8×8×8 → 8 | 1 / 1 / 0 | 既有 golden 預設 |
+| narrow | STD / DW | 3×7×5 → 3 | 1 | OW < 8 跨列、Cin / Cout 非 8 倍數 |
+| odd_ch | 三種 | 6×6×12 → 13 | 1 | 多個 cg、cot 不滿 |
+| max | 三種 | 16×16×32 → 32 | 1 | 最大尺寸、位址邊界 |
+| extreme | STD | 4×4×8 → 8 | 1 | INT8 −128 / 127 極值 |
+| back2back | — | 連續多層 | — | 連續 start、狀態清乾淨 |
+| reset_mid | — | — | — | 執行中 reset 後可正常重跑 |
+
+---
+
+## 12. 實作階段
+
+| 階段 | 分支（自 `dev` 分出） | 內容 | 完成條件 |
+|---|---|---|---|
+| P1 | `feature/golden-model` | Python generator 擴充、layout contract、test vectors | Python 自我交叉檢查 PASS |
+| P2 | `feature/pe-array` | `pe`、`pe_array`、unit TB；HW2 遺留檔移至 `01_rtl/legacy/` | VCS 截圖 PASS |
+| P3 | `feature/sram-feeders` | SRAM wrapper + model、`ifmap_feeder`、`weight_feeder`、unit TB；`run_rtl.sh` 納入 `sim_model/` | VCS 截圖 PASS |
+| P4 | `feature/controller-top` | `conv_ctrl`、`conv_acc_top`、top TB 全 test matrix | 全部 PASS → **`dev` 合併進 `main`**（功能 RTL 大階段） |
+| P5 | `feature/synthesis` | DC 腳本、SDC、SRAM macro 整合、面積 / 時序報告 | 使用者確認報告 |
+| P6（選做） | `feature/dw-dataflow-b`、`feature/tile-overlap` | §10 優化 | 效能提升且全部 PASS |
+| P7 | `feature/apr` | APR 流程、post-layout gate-level simulation | 完成後 **`dev` 合併進 `main`** |
+
+每個階段完成且使用者確認後，以 `--no-ff` 合併回 `dev`。
+
+---
+
+## 13. 待確認事項
+1. ADFP SRAM macro 名稱、腳位，以及 64×1024、64×1152 組態是否可由 memory compiler 產生（P5 前確認即可）。
+2. APR 工具（Innovus 或其他）與 ADFP 提供的 flow 範本（P7 前確認）。
