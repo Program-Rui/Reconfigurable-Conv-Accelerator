@@ -4,7 +4,7 @@
 # Script Name: gen_golden.sh
 # Usage: ./gen_golden.sh [generate_golden.py options]
 # Description: Generate and verify golden test vectors into 00_sim/golden_data.
-#              Requires python3 and numpy. Can be run from any directory.
+#              Needs only python3 (3.6+, standard library). Runs from any directory.
 # ==============================================================================
 
 # ================User Manual===============
@@ -18,8 +18,8 @@
 cd "$(dirname "$0")" || exit 1
 
 PYTHON=${PYTHON:-python3}
-if ! "$PYTHON" -c "import numpy" 2>/dev/null; then
-    echo "ERROR: $PYTHON with numpy is required (set PYTHON=<interpreter> to override)."
+if ! "$PYTHON" -c "import sys; sys.exit(sys.version_info < (3, 6))" 2>/dev/null; then
+    echo "ERROR: $PYTHON (3.6 or newer) is required (set PYTHON=<interpreter> to override)."
     exit 1
 fi
 

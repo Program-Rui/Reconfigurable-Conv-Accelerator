@@ -7,8 +7,8 @@ Implements docs/architecture_plan.md sections 2, 4, 5 and 6:
   * emulate()         : replays the hardware tile / reduction loops using only
                         the SRAM images, so it checks the layout contract and
                         the loop order independently of conv_ref.py.
+Pure Python (standard library only). Tensors are nested lists, see conv_ref.py.
 """
-import numpy as np
 
 # ---------------------------------------------------------------------------
 # Hardware constants
@@ -144,13 +144,13 @@ def ifmap_addr(cg, y, x):
 
 
 def pack_ifmap(cfg, x):
-    """x: (H, W, Cin) int array -> list of IFMAP_DEPTH words."""
-    assert x.shape == (cfg.h, cfg.w, cfg.cin)
+    """x: x[y][x][c] (H, W, Cin) -> list of IFMAP_DEPTH words."""
+    assert (len(x), len(x[0]), len(x[0][0])) == (cfg.h, cfg.w, cfg.cin)
     words = [0] * IFMAP_DEPTH
     for cg in range(cfg.cg):
         for y in range(cfg.h):
             for xx in range(cfg.w):
-                vals = [x[y, xx, N * cg + i] if N * cg + i < cfg.cin else 0 for i in range(N)]
+                vals = [x[y][xx][N * cg + i] if N * cg + i < cfg.cin else 0 for i in range(N)]
                 words[ifmap_addr(cg, y, xx)] = _pack_bytes(vals)
     return words
 
@@ -158,30 +158,30 @@ def pack_ifmap(cfg, x):
 def pack_weight(cfg, w):
     """Weights in consumption order -> list of WEIGHT_DEPTH words.
 
-    STD: w (3,3,Cin,Cout); order cot -> cg -> m -> n -> c_lo, byte j = oc 8*cot+j
-    PW : w (1,1,Cin,Cout); order cot -> cg -> c_lo,          byte j = oc 8*cot+j
-    DW : w (3,3,Cin)     ; order cg -> m -> n,               byte j = channel 8*cg+j
+    STD: w[m][n][c][o] (3,3,Cin,Cout); order cot -> cg -> m -> n -> c_lo, byte j = oc 8*cot+j
+    PW : w[0][0][c][o] (1,1,Cin,Cout); order cot -> cg -> c_lo,          byte j = oc 8*cot+j
+    DW : w[m][n][c]    (3,3,Cin)     ; order cg -> m -> n,               byte j = channel 8*cg+j
     """
     words = [0] * WEIGHT_DEPTH
     addr = 0
     if cfg.mode == 'dw':
-        assert w.shape == (3, 3, cfg.cin)
+        assert (len(w), len(w[0]), len(w[0][0])) == (3, 3, cfg.cin)
         for cg in range(cfg.cg):
             for m in range(3):
                 for n in range(3):
-                    vals = [w[m, n, N * cg + j] if N * cg + j < cfg.cin else 0 for j in range(N)]
+                    vals = [w[m][n][N * cg + j] if N * cg + j < cfg.cin else 0 for j in range(N)]
                     words[addr] = _pack_bytes(vals)
                     addr += 1
     else:
         k = cfg.k
-        assert w.shape == (k, k, cfg.cin, cfg.cout)
+        assert (len(w), len(w[0]), len(w[0][0]), len(w[0][0][0])) == (k, k, cfg.cin, cfg.cout)
         for cot in range(cfg.num_oc_tiles):
             for cg in range(cfg.cg):
                 for m in range(k):
                     for n in range(k):
                         for c_lo in range(N):
                             c = N * cg + c_lo
-                            vals = [w[m, n, c, N * cot + j]
+                            vals = [w[m][n][c][N * cot + j]
                                     if c < cfg.cin and N * cot + j < cfg.cout else 0
                                     for j in range(N)]
                             words[addr] = _pack_bytes(vals)
@@ -191,10 +191,11 @@ def pack_weight(cfg, w):
 
 
 def _unpack_bytes(word):
-    out = np.zeros(N, dtype=np.int64)
+    """64-bit word -> list of N signed int8 values, byte 0 first."""
+    out = []
     for i in range(N):
         b = (word >> (DATA_BITS * i)) & 0xFF
-        out[i] = b - 256 if b >= 128 else b
+        out.append(b - 256 if b >= 128 else b)
     return out
 
 
@@ -204,28 +205,28 @@ def _unpack_bytes(word):
 def emulate(cfg, ifmap_words, weight_words):
     """Replay the hardware loops using only the SRAM images.
 
-    Returns (y, stream): y is (OH, OW, Cout) int64; stream is the ordered list
-    of output beats (pixel, oc_base, lane_values, lane_mask) as the drain
-    produces them (row N-1 first).
+    Returns (y, stream): y is the flat HWC output list (pixel*Cout + oc);
+    stream is the ordered list of output beats (pixel, oc_base, lanes, mask)
+    as the downward drain produces them (row N-1 first).
     """
     k, pad = cfg.k, cfg.pad
     num_pix = cfg.num_pixels
-    y = np.zeros((num_pix, cfg.cout), dtype=np.int64)
-    written = np.zeros((num_pix, cfg.cout), dtype=bool)
+    ib = [_unpack_bytes(v) for v in ifmap_words]
+    wb = [_unpack_bytes(v) for v in weight_words]
+    y = [None] * (num_pix * cfg.cout)
     stream = []
     # Output coordinate of the next pixel, advanced without any division.
     next_oy, next_ox = 0, 0
     for pt in range(cfg.num_pixel_tiles):
         rows = []
         for r in range(N):
-            p = N * pt + r
-            rows.append((p < num_pix, next_oy, next_ox))
+            rows.append((N * pt + r < num_pix, next_oy, next_ox))
             next_ox += 1
             if next_ox == cfg.ow:
                 next_ox = 0
                 next_oy += 1
         for ot in range(cfg.num_oc_tiles):
-            acc = np.zeros((N, N), dtype=np.int64)
+            acc = [[0] * N for _ in range(N)]
             for s in range(cfg.red):
                 ks, c_lo = divmod(s, N)
                 if cfg.mode == 'dw':
@@ -235,18 +236,17 @@ def emulate(cfg, ifmap_words, weight_words):
                     cg, rem = divmod(ks, k * k)
                     m, n = divmod(rem, k)
                 chan_ok = N * cg + c_lo < cfg.cin
-                a = np.zeros(N, dtype=np.int64)
+                if cfg.mode == 'dw':
+                    b = [0] * N
+                    b[c_lo] = wb[cg * 9 + ks][c_lo]
+                else:
+                    b = wb[ot * cfg.red + s]
                 for r, (valid, oy, ox) in enumerate(rows):
                     iy, ix = oy + m - pad, ox + n - pad
                     if valid and chan_ok and 0 <= iy < cfg.h and 0 <= ix < cfg.w:
-                        a[r] = _unpack_bytes(ifmap_words[ifmap_addr(cg, iy, ix)])[c_lo]
-                if cfg.mode == 'dw':
-                    wv = _unpack_bytes(weight_words[cg * 9 + ks])
-                    b = np.zeros(N, dtype=np.int64)
-                    b[c_lo] = wv[c_lo]
-                else:
-                    b = _unpack_bytes(weight_words[ot * cfg.red + s])
-                acc += np.outer(a, b)
+                        a = ib[ifmap_addr(cg, iy, ix)][c_lo]
+                        if a:
+                            acc[r] = [v + a * bj for v, bj in zip(acc[r], b)]
             # Downward drain: bottom row leaves first.
             for d in range(N):
                 r = N - 1 - d
@@ -254,13 +254,22 @@ def emulate(cfg, ifmap_words, weight_words):
                 if p >= num_pix:
                     continue
                 mask = [N * ot + j < cfg.cout for j in range(N)]
-                stream.append((p, N * ot, acc[r].copy(), mask))
+                stream.append((p, N * ot, list(acc[r]), mask))
                 for j in range(N):
                     if mask[j]:
-                        assert not written[p, N * ot + j], 'output written twice'
-                        y[p, N * ot + j] = acc[r, j]
-                        written[p, N * ot + j] = True
-    assert written.all(), 'some outputs never produced'
+                        idx = p * cfg.cout + N * ot + j
+                        assert y[idx] is None, 'output written twice'
+                        y[idx] = acc[r][j]
+    assert None not in y, 'some outputs never produced'
     lo, hi = -(1 << (ACC_BITS - 1)), (1 << (ACC_BITS - 1)) - 1
-    assert y.min() >= lo and y.max() <= hi, 'INT32 accumulator overflow'
-    return y.reshape(cfg.oh, cfg.ow, cfg.cout), stream
+    assert min(y) >= lo and max(y) <= hi, 'INT32 accumulator overflow'
+    return y, stream
+
+
+def flatten3(t):
+    """Nested [a][b][c] list -> flat list in C order (e.g. HWC)."""
+    return [v for plane in t for row in plane for v in row]
+
+
+def flatten4(t):
+    return [v for a in t for b in a for c in b for v in c]

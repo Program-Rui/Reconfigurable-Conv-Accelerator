@@ -9,19 +9,19 @@ Usage:
 
 Every case is checked three ways before any file is written:
   1. loop reference (conv_ref.reference)
-  2. einsum cross-check (conv_ref.cross_check)
+  2. im2col cross-check (conv_ref.cross_check)
   3. hardware-schedule model on the packed SRAM images (acc_model.emulate)
 
 Output layout is described in docs/test_vectors.md.
-Requires Python 3.6+ and NumPy (no newer-API dependency; output is identical on every
-machine because the data comes from the version-stable legacy RandomState).
+Requires only Python 3.6+ (standard library; no NumPy). Data comes from
+random.Random(seed).getrandbits(), whose stream is stable across Python 3
+versions, so every machine produces identical vectors.
 """
 import argparse
 import os
+import random
 import sys
 import zlib
-
-import numpy as np
 
 import acc_model as am
 import conv_ref
@@ -32,15 +32,19 @@ DEFAULT_OUT = os.path.join(SCRIPT_DIR, 'golden_data')
 
 
 def make_data(cfg, data_kind, seed):
-    # Legacy RandomState has a stream that NumPy keeps stable across versions,
-    # so every machine generates identical vectors for the same seed.
-    rng = np.random.RandomState(seed)
-    lo, hi = -128, 127
+    """Return nested-list tensors x (H,W,Cin) and w (HWIO, or (3,3,Cin) for DW)."""
+    rng = random.Random(seed)
+
+    def val():
+        if data_kind == 'extreme':
+            return 127 if rng.getrandbits(1) else -128
+        v = rng.getrandbits(8)                  # uniform over the full INT8 range
+        return v - 256 if v >= 128 else v
 
     def draw(shape):
-        if data_kind == 'extreme':
-            return np.where(rng.randint(0, 2, size=shape) == 1, hi, lo).astype(np.int64)
-        return rng.randint(lo, hi + 1, size=shape).astype(np.int64)
+        if len(shape) == 1:
+            return [val() for _ in range(shape[0])]
+        return [draw(shape[1:]) for _ in range(shape[0])]
 
     x = draw((cfg.h, cfg.w, cfg.cin))
     if cfg.mode == 'dw':
@@ -56,17 +60,19 @@ def build_case(name, mode, h, w, cin, cout, pad, data_kind, seed_offset=0):
     x, wt = make_data(cfg, data_kind, seed)
 
     y_ref = conv_ref.reference(mode, x, wt, pad)
-    conv_ref.cross_check(mode, x, wt, y_ref, 1, pad)
+    conv_ref.cross_check(mode, x, wt, y_ref, pad)
+    y_flat = am.flatten3(y_ref)             # HWC: (oy*OW + ox)*Cout + oc
+    assert len(y_flat) == cfg.num_pixels * cfg.cout
 
     ifmap_words = am.pack_ifmap(cfg, x)
     weight_words = am.pack_weight(cfg, wt)
     y_hw, stream = am.emulate(cfg, ifmap_words, weight_words)
-    np.testing.assert_array_equal(y_hw, y_ref)
+    assert y_hw == y_flat, 'SRAM-schedule model differs from reference'
     assert len(stream) == cfg.num_pixels * cfg.num_oc_tiles
 
     return {
         'name': name, 'cfg': cfg, 'seed': seed, 'data_kind': data_kind,
-        'x': x, 'w': wt, 'y': y_ref,
+        'x': x, 'w': wt, 'y': y_flat,
         'ifmap_words': ifmap_words, 'weight_words': weight_words,
     }
 
@@ -82,15 +88,16 @@ def write_case(case, out_dir):
     if not os.path.isdir(d):
         os.makedirs(d)
     mask32 = (1 << am.ACC_BITS) - 1
-    y_flat = case['y'].reshape(-1)          # HWC order: (oy*OW + ox)*Cout + oc
+    y_flat = case['y']                      # HWC order: (oy*OW + ox)*Cout + oc
+    w_flat = am.flatten3(case['w']) if cfg.mode == 'dw' else am.flatten4(case['w'])
 
     _write_lines(os.path.join(d, 'config.txt'), [cfg.config_line()])
     _write_lines(os.path.join(d, 'ifmap_sram.hex'), ['%016X' % v for v in case['ifmap_words']])
     _write_lines(os.path.join(d, 'weight_sram.hex'), ['%016X' % v for v in case['weight_words']])
-    _write_lines(os.path.join(d, 'golden_out.hex'), ['%08X' % (int(v) & mask32) for v in y_flat])
-    _write_lines(os.path.join(d, 'golden_out.txt'), ['%d' % int(v) for v in y_flat])
-    _write_lines(os.path.join(d, 'input_fmap.txt'), ['%d' % int(v) for v in case['x'].reshape(-1)])
-    _write_lines(os.path.join(d, 'weight.txt'), ['%d' % int(v) for v in case['w'].reshape(-1)])
+    _write_lines(os.path.join(d, 'golden_out.hex'), ['%08X' % (v & mask32) for v in y_flat])
+    _write_lines(os.path.join(d, 'golden_out.txt'), ['%d' % v for v in y_flat])
+    _write_lines(os.path.join(d, 'input_fmap.txt'), ['%d' % v for v in am.flatten3(case['x'])])
+    _write_lines(os.path.join(d, 'weight.txt'), ['%d' % v for v in w_flat])
 
     w_shape = '(3, 3, Cin) HWC' if cfg.mode == 'dw' else '(K, K, Cin, Cout) HWIO'
     _write_lines(os.path.join(d, 'README.txt'), [
@@ -105,7 +112,7 @@ def write_case(case, out_dir):
         'weight.txt     : signed decimal, %s' % w_shape,
         'Pixel tiles %d, channel tiles %d, reduction %d, MACs %d, est. cycles %d'
         % (cfg.num_pixel_tiles, cfg.num_oc_tiles, cfg.red, cfg.macs, cfg.est_cycles),
-        'Checks: loop reference == einsum == SRAM-schedule model: PASS',
+        'Checks: loop reference == im2col == SRAM-schedule model: PASS',
     ])
 
 
@@ -175,7 +182,7 @@ def data_checksum(built):
     """
     crc = 0
     for case in built:
-        words = case['ifmap_words'] + case['weight_words'] + [int(v) & 0xFFFFFFFF for v in case['y'].reshape(-1)]
+        words = case['ifmap_words'] + case['weight_words'] + [v & 0xFFFFFFFF for v in case['y']]
         crc = zlib.crc32(case['name'].encode(), crc)
         crc = zlib.crc32(' '.join('%X' % v for v in words).encode(), crc)
     return crc & 0xFFFFFFFF
