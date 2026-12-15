@@ -1,0 +1,64 @@
+# 專案執行守則（Reconfigurable Conv Accelerator）
+
+本檔為本專案的工作規範，所有協作者（含 Claude）必須遵守。
+
+## 1. 語言
+- **溝通**：與使用者一律以中文交流。
+- **文件**：`docs/` 內的規劃與說明文件以中文撰寫。
+- **程式碼**：Verilog / SystemVerilog 程式碼一律**純英文**（模組名、訊號名、註解、`$display` 字串皆英文）；Python 等腳本亦同。
+- **檔名**：所有檔案與目錄名稱一律英文（文件內容可為中文）。
+
+## 2. 工作流程
+1. 任何實作開始前，先閱讀規格（`background.pdf`）與既有程式，撰寫**規劃文件**（架構、技術細節、實作方式、驗證方式）。
+2. 規劃文件經使用者**審閱並明確接受**後，才可開始實作。
+3. 實作依階段進行；每個階段完成後由使用者確認驗證結果，才能合併。
+4. 規劃有變動時，先更新規劃文件並取得同意，再修改實作。
+
+## 3. Git 分支模型
+| 分支 | 用途 | 來源 | 合併去向 |
+|---|---|---|---|
+| `main` | 穩定版本，只接收「大階段」成果 | — | — |
+| `dev` | 整合分支 | `main` | `main`（僅大階段完成時） |
+| `plan/<topic>` | 規劃專用 | `dev` | `dev`（所有細節確定後） |
+| `feature/<phase>` | 各實作階段 | `dev` | `dev`（完成且確認無誤後） |
+
+- **大階段**：多個不同功能完成，或由規劃轉為實作。只有大階段完成時，才將 `dev` 合併進 `main`。
+- **合併一律透過 GitHub Pull Request**：Claude 負責 push 分支並開啟 PR（`plan/*`、`feature/*` → `dev`；`dev` → `main`），**由使用者自行在 GitHub 上點擊 Merge**。Claude 不得自行合併 PR、不得在本機合併後 push 到 `dev` / `main`、不得開啟 auto-merge。
+- PR 說明需列出：本階段內容、驗證結果（含使用者回報的截圖結論）、後續事項。
+- 使用者 merge 後，Claude 再同步本機分支（`git pull --ff-only`）。
+- 不得改寫已 push 的歷史（rebase / force push / reset）。
+- Commit message 使用英文，格式 `<type>: <summary>`（type：`docs` / `feat` / `fix` / `test` / `refactor` / `chore`）。
+
+## 4. 驗證與回報
+- RTL 模擬在使用者的工作站以 VCS 執行（`01_rtl/run_rtl.sh`），使用者**只能以截圖回報**結果（工作站無法複製貼上）。
+- 因此 testbench 輸出必須精簡、一眼可判讀：
+  - 每個 test case 一行：`PASS` / `FAIL`、mismatch 數、cycle 數。
+  - FAIL 時最多列出前 3 筆 mismatch（位置、期望值、實際值）。
+  - 最後一行為總結 banner（例如 `ALL 12 TESTS PASSED` / `3 OF 12 TESTS FAILED`）。
+  - 避免逐 cycle 的大量 log；除錯 log 需以 plusarg 開關（預設關閉）。
+- Python golden model 可在本機執行驗證。
+
+## 5. RTL 撰寫規範
+- RTL 使用 Verilog-2001 可合成寫法（`.v`）；testbench 使用 SystemVerilog（`.sv`）。
+- 檔案開頭 `` `default_nettype none ``，結尾 `` `default_nettype wire ``。
+- 一個檔案一個 module，檔名 = module 名；名稱用 `snake_case`，參數 / `localparam` 用大寫。
+- ANSI port 宣告；時序邏輯使用 nonblocking（`<=`），組合邏輯使用 `always @(*)` 並給完整預設值。
+- 禁止 latch；RTL 內禁止 `initial`、`#delay`。
+- 單一時脈 `clk`、非同步低態重置 `rst_n`。
+- 目標為 ADFP TSMC 16nm 的 DC 合成與 APR：以**最小面積、最高頻率**為優先，避免不必要的 enable、多餘暫存器、位址路徑上的乘法 / 除法。
+- SRAM 一律透過 wrapper（`sram_sp_wrapper`）實例化；行為模型只放在 `01_rtl/sim_model/`，不進入合成。
+
+## 6. 目錄結構
+```
+00_sim/          Python golden model 與測試向量
+01_rtl/rtl/      可合成 RTL
+01_rtl/tb/       testbench
+01_rtl/sim_model/ SRAM 等行為模型（僅模擬）
+02_syn/          Design Compiler 腳本與報告
+03_apr/          APR 腳本與報告
+docs/            規劃與說明文件（中文）
+```
+
+## 7. 參考文件
+- 規格：`background.pdf`
+- 架構規劃：`docs/architecture_plan.md`
