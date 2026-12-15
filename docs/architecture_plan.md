@@ -1,6 +1,6 @@
 # Reconfigurable Convolution Accelerator — 架構規劃文件
 
-> 狀態：**待審閱**（分支 `plan/architecture`）
+> 狀態：**已接受**（2026-12-15）
 > 規格來源：`background.pdf`
 > 本文件確定後才開始 RTL 實作；任何變更需先更新本文件並經使用者同意。
 
@@ -362,7 +362,7 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 | P6（選做） | `feature/dw-dataflow-b`、`feature/tile-overlap` | §10 優化 | 效能提升且全部 PASS |
 | P7 | `feature/apr` | APR 流程、post-layout gate-level simulation | 完成後 **`dev` 合併進 `main`** |
 
-每個階段完成且使用者確認後，以 `--no-ff` 合併回 `dev`。
+每個階段完成且使用者確認後，由 Claude 開啟 PR（`feature/*` → `dev`），使用者自行在 GitHub 上 merge；大階段則另開 `dev` → `main` 的 PR。
 
 ---
 

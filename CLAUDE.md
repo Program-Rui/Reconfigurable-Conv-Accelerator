@@ -23,8 +23,10 @@
 | `feature/<phase>` | 各實作階段 | `dev` | `dev`（完成且確認無誤後） |
 
 - **大階段**：多個不同功能完成，或由規劃轉為實作。只有大階段完成時，才將 `dev` 合併進 `main`。
-- 合併一律使用 `git merge --no-ff`，保留階段歷史。
-- 未經使用者確認：**不得合併、不得 push、不得改寫歷史**（rebase / force push / reset）。
+- **合併一律透過 GitHub Pull Request**：Claude 負責 push 分支並開啟 PR（`plan/*`、`feature/*` → `dev`；`dev` → `main`），**由使用者自行在 GitHub 上點擊 Merge**。Claude 不得自行合併 PR、不得在本機合併後 push 到 `dev` / `main`、不得開啟 auto-merge。
+- PR 說明需列出：本階段內容、驗證結果（含使用者回報的截圖結論）、後續事項。
+- 使用者 merge 後，Claude 再同步本機分支（`git pull --ff-only`）。
+- 不得改寫已 push 的歷史（rebase / force push / reset）。
 - Commit message 使用英文，格式 `<type>: <summary>`（type：`docs` / `feat` / `fix` / `test` / `refactor` / `chore`）。
 
 ## 4. 驗證與回報
