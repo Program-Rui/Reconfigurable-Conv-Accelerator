@@ -22,10 +22,21 @@
 | `plan/<topic>` | 規劃專用 | `dev` | `dev`（所有細節確定後） |
 | `feature/<phase>` | 各實作階段 | `dev` | `dev`（完成且確認無誤後） |
 
+- **長期分支只有 `main` 與 `dev`**；`plan/*`、`feature/*` 皆為短期分支，merge 後由使用者在 GitHub 上刪除。
 - **大階段**：多個不同功能完成，或由規劃轉為實作。只有大階段完成時，才將 `dev` 合併進 `main`。
+
+### 3.1 分支生命週期（每個規劃 / 實作階段都依此順序）
+1. 同步：`git fetch --prune`，切到 `dev` 並 `git pull --ff-only`。
+2. **先建分支**：從 `dev` 建立 `plan/<topic>` 或 `feature/<phase>`。
+3. **立即上傳**：在做任何修改之前先 `git push -u origin <branch>`，讓 GitHub 知道新分支已建立。
+4. 實作：在該分支上 commit，並隨進度 push。
+5. 完成且使用者確認無誤後，**開 PR**（→ `dev`；大階段再開 `dev` → `main`）。
+6. 使用者在 GitHub 上 **merge 並刪除分支**。
+7. 收尾：Claude `git fetch --prune`、切回 `dev` 並 `git pull --ff-only`，刪除本機的該分支（`git branch -d <branch>`），確保本機與遠端都只剩 `main` 與 `dev`。
+
+### 3.2 PR 與 commit 規則
 - **合併一律透過 GitHub Pull Request**：Claude 負責 push 分支並開啟 PR（`plan/*`、`feature/*` → `dev`；`dev` → `main`），**由使用者自行在 GitHub 上點擊 Merge**。Claude 不得自行合併 PR、不得在本機合併後 push 到 `dev` / `main`、不得開啟 auto-merge。
 - PR 說明需列出：本階段內容、驗證結果（含使用者回報的截圖結論）、後續事項。
-- 使用者 merge 後，Claude 再同步本機分支（`git pull --ff-only`）。
 - 不得改寫已 push 的歷史（rebase / force push / reset）。
 - Commit message 使用英文，格式 `<type>: <summary>`（type：`docs` / `feat` / `fix` / `test` / `refactor` / `chore`）。
 
