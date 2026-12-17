@@ -310,7 +310,18 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
   - ADFP 單埠 SRAM 腳位（使用者提供的範例 `TS1N16ADFPCLLLVTA512X45M4SWSHOD`）：`SLP, DSLP, SD, PUDELAY, CLK, CEB, WEB, A, D, BWEB, RTSEL, WTSEL, Q`。
   - wrapper 的接法（P3 已實作）：`SLP / DSLP / SD` 接 0（不使用省電模式）、`BWEB` 接 0（整個 word 寫入）、`RTSEL / WTSEL` 以參數給定（預設 `2'b01`，**待 datasheet 確認建議值**）、`PUDELAY` 不接。
   - 模擬用的 `01_rtl/sim_model/sram_sp_model.v` 與 macro 腳位相同，P5 換成真 macro 時只需改 module 名稱。
-  - 可用組態（使用者確認，2026-12-17）：**512 × 45、128 × 64、128 × 32** 三種，沒有更大的，因此改用多顆 macro 拼接（§9.1）。
+  - ADFP 提供的 memory macro（使用者提供完整清單，2026-12-17）。TSMC 命名中 `TS1N` 是單埠 SRAM，`TS6N` 是 two-port register file（一讀一寫，接腳不同）：
+
+    | 種類 | 型號 | words × bits |
+    |---|---|---|
+    | 單埠 SRAM | `TS1N16ADFPCLLLVTA512X45M4SWSHOD` | 512 × 45 |
+    | 單埠 SRAM | `TS1N16ADFPCLLLVTA128X64M4SWSHOD` | 128 × 64 |
+    | 單埠 SRAM | `TS1N16ADFPCLLLVTA16X88M2SWSHOD`、`...16X96M2SWSHOD` | 16 × 88、16 × 96 |
+    | two-port RF | `TS6N16ADFPCLLLVTA128X64M4FWSHOD`、`...128X32M4FWSHOD` | 128 × 64、128 × 32 |
+    | two-port RF | `TS6N16ADFPCLLLVTA16X120M2FWSHOD`、`...16X72M2FWSHOD`、`...16X32M2FWSHOD`、`...32X32M2FWSHOD` | 16 / 32 words |
+
+  - 本設計的 SRAM 只需單埠（Host 寫入與引擎讀取不同時發生），16 / 32 words 的 macro 太淺，所以候選只有 **512 × 45** 與 **128 × 64** 兩種單埠 macro；都比需求小，因此改用多顆 macro 拼接（§9.1）。
+  - 選擇方式：`sram_sp_wrapper` 定義 `ADFP_SRAM` 時直接實例化上表的 `TS1N` macro（512 × 45 或 128 × 64），否則使用 pin 相容的行為模型；其他尺寸會實例化不存在的 module，讓 elaboration 直接報錯。
 
 ### 9.1 SRAM 拼接（multi-macro wrapper，P3 實作）
 `sram_sp_wrapper` 改成通用的拼接 wrapper，對外介面（`ceb / web / addr / d / q`，讀取延遲 1 cycle）**完全不變**，feeder 與 testbench 都不用改。
@@ -334,7 +345,7 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 | WEIGHT | 64 × 1152 | A：512 × 45 | 2 寬 × 3 深 | 6 | ≈ 53% | 3:1 |
 | WEIGHT | 64 × 1152 | B：128 × 64 | 1 寬 × 9 深 | 9 | 100% | 9:1 |
 
-- 128 × 32 需要 2 寬，同樣容量下 macro 數是 128 × 64 的兩倍，不列入候選（wrapper 仍支援，testbench 有測）。
+- 128 × 32 只有 two-port 版本，不列入候選（wrapper 的拼接邏輯仍以 128 × 32 尺寸在 testbench 測試 2 寬 × 9 深的情況）。
 - **選擇依據是實際 macro 面積**：A 的 bit 數較多但顆數少；B 沒有浪費但顆數多、每顆的周邊電路（decoder、sense amp）比例較高。要等使用者提供三種 macro 的面積（datasheet 或 LEF 的寬 × 高）後於 P5 決定；在那之前預設方案 A。
 - 若面積顯示混用較好（例如 WEIGHT 用 4 顆 512 × 45 放前 1024 word，再用 1 顆 128 × 64 放最後 128 word，共 5 顆），wrapper 再擴充成非均勻 bank；對外介面不變。
 - 模擬時每顆 macro 都是 pin 相容的 `sram_sp_model`，P3 的 feeder testbench 以方案 A 同時驗證拼接；`tb_sram_sp_wrapper` 另外測所有拼法。
@@ -407,5 +418,5 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 ---
 
 ## 13. 待確認事項
-1. ADFP SRAM macro：腳位與可用組態（512 × 45、128 × 64、128 × 32）已確認（§9、§9.1）；尚待確認三種 macro 的面積（決定方案 A / B）、128 × 64 與 128 × 32 的 macro 名稱，以及 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
+1. ADFP SRAM macro：腳位與可用組態已確認（§9、§9.1）；型號已確認；尚待確認 512 × 45 與 128 × 64 兩種單埠 macro 的面積（決定方案 A / B），以及 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
 2. APR 工具（Innovus 或其他）與 ADFP 提供的 flow 範本（P7 前確認）。

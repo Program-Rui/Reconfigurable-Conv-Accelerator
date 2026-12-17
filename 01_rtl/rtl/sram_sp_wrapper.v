@@ -17,9 +17,14 @@
 //   SLP / DSLP / SD tied 0 (no power management), BWEB tied 0 (whole-word
 //   writes), RTSEL / WTSEL from parameters (confirm with the datasheet),
 //   PUDELAY unconnected.
-// Each macro is the pin-compatible behavioral model in 01_rtl/sim_model/ for
-// now; in P5 the module name becomes the ADFP macro of size
-// MACRO_WORDS x MACRO_BITS (512x45, 128x64 or 128x32 are available).
+// Macro selection:
+//   default          : pin-compatible behavioral model in 01_rtl/sim_model/
+//   `define ADFP_SRAM : the ADFP single-port (TS1N) macro of that size,
+//                       512x45 -> TS1N16ADFPCLLLVTA512X45M4SWSHOD
+//                       128x64 -> TS1N16ADFPCLLLVTA128X64M4SWSHOD
+//                       any other size instantiates a module that does not
+//                       exist, so elaboration stops instead of silently
+//                       building something else.
 module sram_sp_wrapper #(
     parameter integer WIDTH            = 64,
     parameter integer DEPTH            = 1024,
@@ -49,6 +54,22 @@ module sram_sp_wrapper #(
 
     assign d_pad = d;
 
+    // Pin connections shared by every macro flavour (inside the ROW / COL loops).
+`define SRAM_SP_PINS \
+        .SLP    (1'b0), \
+        .DSLP   (1'b0), \
+        .SD     (1'b0), \
+        .PUDELAY(pudelay_unused), \
+        .CLK    (clk), \
+        .CEB    (bank_ceb[i]), \
+        .WEB    (web), \
+        .A      (a_low), \
+        .D      (d_pad[j*MACRO_BITS +: MACRO_BITS]), \
+        .BWEB   ({MACRO_BITS{1'b0}}), \
+        .RTSEL  (RTSEL_VAL), \
+        .WTSEL  (WTSEL_VAL), \
+        .Q      (q_m)
+
     genvar i, j;
     generate
         if (BANK_BITS == 0) begin : ONE_BANK
@@ -73,30 +94,31 @@ module sram_sp_wrapper #(
 
         for (i = 0; i < ROWS; i = i + 1) begin : ROW
             for (j = 0; j < COLS; j = j + 1) begin : COL
-                wire pudelay_unused;
+                wire                  pudelay_unused;
+                wire [MACRO_BITS-1:0] q_m;
 
+`ifdef ADFP_SRAM
+                if (MACRO_WORDS == 512 && MACRO_BITS == 45) begin : M512X45
+                    TS1N16ADFPCLLLVTA512X45M4SWSHOD u_mem (`SRAM_SP_PINS);
+                end else if (MACRO_WORDS == 128 && MACRO_BITS == 64) begin : M128X64
+                    TS1N16ADFPCLLLVTA128X64M4SWSHOD u_mem (`SRAM_SP_PINS);
+                end else begin : NO_MACRO
+                    adfp_sram_size_not_available u_mem ();
+                end
+`else
                 sram_sp_model #(
                     .WIDTH     (MACRO_BITS),
                     .DEPTH     (MACRO_WORDS),
                     .ADDR_WIDTH(MACRO_ADDR_WIDTH)
-                ) u_mem (
-                    .SLP    (1'b0),
-                    .DSLP   (1'b0),
-                    .SD     (1'b0),
-                    .PUDELAY(pudelay_unused),
-                    .CLK    (clk),
-                    .CEB    (bank_ceb[i]),
-                    .WEB    (web),
-                    .A      (a_low),
-                    .D      (d_pad[j*MACRO_BITS +: MACRO_BITS]),
-                    .BWEB   ({MACRO_BITS{1'b0}}),
-                    .RTSEL  (RTSEL_VAL),
-                    .WTSEL  (WTSEL_VAL),
-                    .Q      (q_all[i*ROW_WIDTH + j*MACRO_BITS +: MACRO_BITS])
-                );
+                ) u_mem (`SRAM_SP_PINS);
+`endif
+
+                assign q_all[i*ROW_WIDTH + j*MACRO_BITS +: MACRO_BITS] = q_m;
             end
         end
     endgenerate
+
+`undef SRAM_SP_PINS
 endmodule
 
 `default_nettype wire

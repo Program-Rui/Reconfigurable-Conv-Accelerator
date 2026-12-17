@@ -117,7 +117,8 @@ module tb_sram_sp_wrapper;
 
     wire [NUM_CASES-1:0] done, pass;
 
-    // IFMAP 64 x 1024 and WEIGHT 64 x 1152 with each available macro, plus a single-bank case.
+    // IFMAP 64 x 1024 and WEIGHT 64 x 1152 with the 512x45 and 128x64 single-port
+    // macros; 128x32 exercises a 2-wide x 9-deep tiling; plus a single-bank case.
     wrap_case #(.NAME("ifmap_512x45"),  .DEPTH(1024), .ADDR_WIDTH(10), .MACRO_WORDS(512), .MACRO_BITS(45), .MACRO_ADDR_WIDTH(9), .SEED(1))
         c0 (.clk(clk), .start(1'b1),    .done(done[0]), .pass(pass[0]));
     wrap_case #(.NAME("weight_512x45"), .DEPTH(1152), .ADDR_WIDTH(11), .MACRO_WORDS(512), .MACRO_BITS(45), .MACRO_ADDR_WIDTH(9), .SEED(2))
