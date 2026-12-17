@@ -391,8 +391,20 @@ LEF 尺寸（使用者查詢）：
   - 資料輸入 / 輸出各給半個週期：testbench 在負緣驅動、在負緣取樣；到晶片層級時 core 的每個埠都接 `conv_acc_io` 的暫存器（`docs/chip_io_plan.md`）。
 - 摘要列出：總面積、macro 面積與顆數、最差 setup slack、TNS、error / latch / 無法解析的 reference / 違反約束的數量（依類別列出；`max_area`、`max_leakage_power` 是最佳化目標，永遠顯示為違反，不算問題）；全部為 0 時印 `SYN CLEAN`。
 - 第一次合成（1.0 ns，未修 hold）：總面積 52,318.6 µm²，macro 40,034.6 µm²（與 LEF 計算一致），邏輯約 12,284 µm²；setup slack 0.00（MET）。
-- 頻率探索：從 1.0 ns 開始，依 slack 逐步縮短週期，找出能 `SYN CLEAN` 的最小週期，再以該週期跑 GLS ①。
+- 時脈週期：使用者決定採用 **1.0 ns（1 GHz）**，不再往下探索（2026-12-18）。
 - testbench 以 `` `TB_CLK_PERIOD ``（預設 10 ns）設定時脈，GLS 時由 `run_gls.sh` 帶入合成週期。
+
+#### 9.3.1 P5 結果（1.0 ns，tt0p8v25c）
+| 項目 | 結果 |
+|---|---|
+| 總面積 | **52,452.8 µm²** |
+| SRAM macro | 40,034.6 µm²（8 × 512×45 + 1 × 128×64，與 LEF 計算一致） |
+| 邏輯 | 約 12,418 µm²（其中 hold 修補約 134 µm²） |
+| setup / hold | worst slack 0.00（MET）/ 0.00（MET），TNS 0 |
+| 檢查 | error 0、latch 0、無法解析的 reference 0、違反約束 0（`SYN CLEAN`） |
+| GLS ①（netlist + DC SDF，1.0 ns） | `ALL 22 TESTS PASSED`，cycle 數與 RTL 相同 |
+
+- 模型檔：stdcell `N16ADFP_StdCell.v`（不是 `_pwr` 版本）；SRAM 全部 macro 在同一個 `N16ADFP_SRAM_100a.v`。
 
 ---
 
