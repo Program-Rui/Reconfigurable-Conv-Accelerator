@@ -28,9 +28,11 @@ IFMAP_ADDR_BITS = 10
 WEIGHT_ADDR_BITS = 11
 
 MODE_CODE = {'std': 0, 'dw': 1, 'pw': 2}
-# Fixed per-tile overhead used for the cycle estimate: skew 2(N-1),
-# SRAM + load latency 2, drain N (docs/architecture_plan.md section 8).
-TILE_OVERHEAD = 2 * (N - 1) + 2 + N
+# Cycle count of the RTL (docs/architecture_plan.md sections 7.4 and 8):
+# every tile takes RED + TILE_OVERHEAD cycles (feeder latency 4, skew 2(N-1),
+# drain N), plus LAYER_OVERHEAD from start to done.
+TILE_OVERHEAD = 4 + 2 * (N - 1) + N
+LAYER_OVERHEAD = 5
 
 
 def ceil_div(a, b):
@@ -95,7 +97,7 @@ class LayerConfig(object):
 
     @property
     def est_cycles(self):
-        return self.num_tiles * (self.red + TILE_OVERHEAD)
+        return self.num_tiles * (self.red + TILE_OVERHEAD) + LAYER_OVERHEAD
 
     @property
     def weight_words(self):

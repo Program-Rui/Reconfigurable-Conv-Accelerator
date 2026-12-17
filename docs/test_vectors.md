@@ -57,7 +57,15 @@ python generate_golden.py --custom my_case --mode std --height 8 --width 8 --cin
 
 頂層另有：
 - `golden_data/case_list.txt`：所有 case 名稱，一行一個，給 top TB 依序執行。
-- `golden_data/summary.txt`：所有 case 的 tile 數、MAC 數、預估 cycle 數與利用率。
+- `golden_data/summary.txt`：所有 case 的 tile 數、MAC 數、cycle 數與利用率。`est_cycles` = tiles · (RED + 22) + 5，與 RTL 從 `start` 到 `done` 的實際 cycle 數完全相同（P4 起）。
+
+### 4.4 RTL 使用方式（P4 起）
+`01_rtl/tb/tb_conv_acc_top.sv` 依 `case_list.txt` 逐一讀取上述檔案，經 host 埠載入 SRAM 後執行並比對：
+```
+bash 00_sim/gen_golden.sh                      # 先在工作站產生 golden_data
+cd 01_rtl && bash run_rtl.sh conv_acc_top      # 全部 case
+```
+- `run_rtl.sh` 編譯完會留下 `01_rtl/simv`；之後可直接執行 `./simv +CASE=<name>` 只跑一個 case，或 `./simv +GOLDEN_DIR=<dir>` 指定其他資料夾（預設 `../00_sim/golden_data`）。
 
 ### 4.1 `config.txt`
 ```
