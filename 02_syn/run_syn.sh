@@ -62,6 +62,7 @@ fi
 area_total=$(awk '/Total cell area/ {print $4}' "$RPT/area.rpt")
 area_macro=$(awk '/Macro\/Black Box area/ {print $4}' "$RPT/area.rpt")
 slack=$(awk '/slack \(/ {print $NF, $2; exit}' "$RPT/timing_max.rpt")
+hold=$(awk '/slack \(/ {print $NF, $2; exit}' "$RPT/timing_min.rpt")
 tns=$(awk '/Total Negative Slack/ {print $NF; exit}' "$RPT/qor.rpt")
 n_err=$(grep -c "^Error" "$LOG")
 n_latch=$(grep -c "| *Latch *|" "$LOG")
@@ -80,7 +81,7 @@ n_m512=$(grep -c "^ *TS1N16ADFPCLLLVTA512X45M4SWSHOD " "$OUT/conv_acc_top_syn.v"
 n_m128=$(grep -c "^ *TS1N16ADFPCLLLVTA128X64M4SWSHOD " "$OUT/conv_acc_top_syn.v")
 echo "SYN core : period $PERIOD ns"
 echo "  area   : total $area_total, macros $area_macro (512x45 x$n_m512, 128x64 x$n_m128)"
-echo "  timing : worst setup slack $slack, TNS $tns"
+echo "  timing : worst setup slack $slack, TNS $tns, worst hold slack $hold"
 echo "  checks : errors $n_err, latches $n_latch, unresolved $n_unres, violations (without area/leakage goals) $n_viol"
 echo "  groups : ${viol:-none}"
 if [ "$n_err" -eq 0 ] && [ "$n_latch" -eq 0 ] && [ "$n_unres" -eq 0 ] && [ "$n_viol" -eq 0 ]; then

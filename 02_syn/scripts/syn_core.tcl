@@ -34,6 +34,10 @@ set_max_area 0
 
 # ------------------------------------------------------------------ compile
 compile_ultra
+# Hold fixing (set_fix_hold in core.sdc). compile_ultra alone left the SRAM
+# macro inputs failing hold (first runs, 1.0 ns), so an incremental pass that
+# only fixes hold runs afterwards.
+compile -incremental_mapping -only_hold_time
 change_names -rules verilog -hierarchy
 
 # ------------------------------------------------------------------ reports

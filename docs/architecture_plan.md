@@ -387,7 +387,7 @@ LEF 尺寸（使用者查詢）：
 - `compile_ultra` + `set_max_area 0`：在滿足時脈的前提下壓面積。
 - SDC（`scripts/core.sdc`）：
   - 時脈週期由參數決定（預設 1.0 ns），setup uncertainty 5%，hold uncertainty 0.02 ns；clock / reset 為 ideal network（APR 再建樹），reset 設 false path。
-  - `set_fix_hold`：SRAM macro 的 A / D / CEB / WEB 需要約 0.09 ns 的 hold，比暫存器的 clock-to-Q 長；第一次合成（1.0 ns）有 88 個 macro 輸入端點 hold 違規（−0.05 ns），所以讓 DC 在這些路徑補 delay cell，GLS ① 才不會在 SRAM 模型觸發時序檢查。APR 在 CTS 之後會再修一次 hold。
+  - `set_fix_hold`：SRAM macro 的 A / D / CEB / WEB 需要約 0.09 ns 的 hold，比暫存器的 clock-to-Q 長；第一次合成（1.0 ns）有 88 個 macro 輸入端點 hold 違規（−0.05 ns），所以讓 DC 在這些路徑補 delay cell，GLS ① 才不會在 SRAM 模型觸發時序檢查。違規路徑起點為 `ifmap_feeder` 的 `sram_addr` 暫存器。只設 `set_fix_hold` 時 `compile_ultra` 沒有修（面積完全不變），所以在 `compile_ultra` 之後再跑一次 `compile -incremental_mapping -only_hold_time`。APR 在 CTS 之後會再修一次 hold。
   - 資料輸入 / 輸出各給半個週期：testbench 在負緣驅動、在負緣取樣；到晶片層級時 core 的每個埠都接 `conv_acc_io` 的暫存器（`docs/chip_io_plan.md`）。
 - 摘要列出：總面積、macro 面積與顆數、最差 setup slack、TNS、error / latch / 無法解析的 reference / 違反約束的數量（依類別列出；`max_area`、`max_leakage_power` 是最佳化目標，永遠顯示為違反，不算問題）；全部為 0 時印 `SYN CLEAN`。
 - 第一次合成（1.0 ns，未修 hold）：總面積 52,318.6 µm²，macro 40,034.6 µm²（與 LEF 計算一致），邏輯約 12,284 µm²；setup slack 0.00（MET）。
