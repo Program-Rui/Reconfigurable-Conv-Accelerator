@@ -190,10 +190,17 @@ else               acc <= acc + ifmap_in * weight_in;
 - SRAM Q 與 row 暫存器之間有一個**共享** byte mask：最後一組 cg 中 `8·cg + i ≥ Cin` 的 byte 清為 0。
 - 保證 SRAM 中未初始化的值（模擬時為 X）不會進入陣列。
 
-### 4.6 時序（相對於 tile 的 feed 起點，實作時以 TB 精確驗證）
-- Row r 在 cycle `8k + c_lo + r` 送出 macro-step k 的第 c_lo 個 channel。
-- 取 (row r, macro-step k) 的 SRAM 讀取於 cycle `8k + r − 2` 發出（SRAM 1 cycle latency + 1 cycle 載入）。
-- 也就是在 cycle t，位址產生器服務 row `(t + 2) mod 8`、macro-step `floor((t + 2) / 8)`。
+### 4.6 時序（P3 實作並以 `tb_ifmap_feeder` 驗證）
+- T0 = `tile_start` 為 high 的 cycle；u = 8k + r 為發出序號（macro-step k、row r）。
+- Pipeline：
+  - A（cycle T0+1+u）：計算 row r 的座標、zero-padding 判斷與 SRAM 位址。
+  - B（T0+2+u）：位址 / CEB 暫存器驅動 SRAM。
+  - C（T0+3+u）：SRAM Q 經 channel 遮罩後載入 row r 的 word 暫存器。
+  - T0+4+u 起由 row 暫存器逐 byte 送出。
+- 因此 **row r 於 cycle `T0 + 4 + s + r` 送出第 s 步**（`first` 與第 0 步同時）。
+- `issue_valid` 於 T0+1 .. T0+RED 為 high，`issue_last` 於 T0+RED；下一個 `tile_start` 最早可在 `issue_last` 同一個 cycle（tile 之間無空檔）。
+- 與原規劃的差異：SRAM 位址多一級暫存器（A → B），讓座標加法 / 邊界比較不和 SRAM setup 串在同一條路徑上，換取頻率；代價約 11 flops、延遲多 1 cycle。
+- Row 座標存在 8 筆旋轉 shift register（head = 正在發出的 row）。新 pixel tile 的 row 座標 = 前一個 row 的座標 +1（換列時 wrap），`layer_start` 時從 pixel 0 開始，不需要另存「下一個 pixel」座標。
 
 ---
 
@@ -209,22 +216,23 @@ else               acc <= acc + ifmap_in * weight_in;
 | DW | `W_dw(m, n, c = 8·cg + j)` | `cg → m → n` | CG · 9 |
 
 - 超出 Cin / Cout 的位置一律填 0（由 generator 保證）。
-- 位址 = `tile_base + step_counter`，`tile_base` 在換 tile 時以加法累進 → **只需計數器與加法器，無乘法**。
+- 因為 tile 迴圈是 pixel tile 在外、channel tile 在內，同一個 pixel tile 內各 tile 使用的 weight word 是連續的：位址就是一個計數器，**新的 pixel tile 歸零，否則接續上一個 tile** → 只需一個 11-bit 計數器，無乘法、無 tile_base 加法。
 
 ### 5.2 讀取方式
 - STD / PW：每個歸約步讀 1 個 word（每 cycle 1 次）。
 - DW：同一 macro-step 的 8 個 cycle 重複讀同一個位址（不加 64b 保持暫存器，以省面積），再以 one-hot mask 只保留 byte `c_lo`。
 
-### 5.3 Column skew
-- Column c 需延遲 c cycle → 三角形延遲暫存器，共 0 + 1 + … + 7 = 28 bytes = **224 flops**。
-- 時序：歸約步 s 的 word 於 cycle `s − 1` 發出讀取，cycle s 得到資料，column c 於 `s + c` 進入陣列上緣；ifmap row r 於 `s + r` 進入左緣 → 在 PE(r, c) 於 `s + r + c` 相遇。
+### 5.3 Column skew 與時序（P3 實作並以 `tb_weight_feeder` 驗證）
+- SRAM Q 經遮罩（DW one-hot、閒置時清 0）後先進入一級 64b 暫存器（column 0 的輸出），column c 再加 c 級延遲 → 8 + 28 = 36 bytes = **288 flops**。
+- 時序：`step_valid` 接 `ifmap_feeder.issue_valid`（T0+1 .. T0+RED）。第 j 步於 T0+1+j 發出，位址暫存器於 T0+2+j 驅動 SRAM，Q 於 T0+3+j 有效，**column c 於 `T0 + 4 + j + c` 進入陣列上緣**；ifmap row r 於 `T0 + 4 + j + r` 進入左緣 → 在 PE(r, c) 於 `T0 + 4 + j + r + c` 相遇。
+- 與原規劃的差異：原規劃 column 0 直接取 SRAM Q（224 flops），但這樣「SRAM 讀取時間 + 8×8 乘法 + 32b 加法」會串成同一條路徑而成為 critical path；改成先暫存一級，多 64 flops、延遲多 1 cycle。
 
 ---
 
 ## 6. Drain 與輸出串流
 
 ### 6.1 Drain
-- 最後一步 s = RED − 1 於 cycle `RED − 1 + 14` 到達 PE(7, 7)；之後 `drain` 拉高 8 個 cycle。
+- 最後一步 s = RED − 1 於 cycle `T0 + 4 + RED − 1 + 14` 到達 PE(7, 7)（§4.6、§5.3 的時序）；之後 `drain` 拉高 8 個 cycle。
 - Drain 時 acc 往下移，底列（row 7）每 cycle 輸出一個 row：第 d 個 drain cycle 輸出原 row `7 − d`，也就是 pixel `8·pt + 7 − d`。
 - 選擇「往下」drain 的原因：row r 在 drain 第 r cycle 後就不再被使用，後續的 tile overlap 優化（§10）可以直接在這個基礎上進行。
 
@@ -302,7 +310,7 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
   - **待使用者確認**：memory compiler 可產生的 macro 名稱，以及 64 × 1024、64 × 1152 是否為合法組態（若 1152 不支援，改用 2048 深度或拆成兩顆 macro）。
 - 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
 - 位址路徑只有拼接、計數器、小型比較器 → critical path 預期為 PE 的乘加。
-- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512 + 224 + 小型座標暫存器；兩顆 SRAM 共 17 KB。
+- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；兩顆 SRAM 共 17 KB。
 - SDC 初始時脈週期在合成階段掃描決定（P5）。
 
 ---

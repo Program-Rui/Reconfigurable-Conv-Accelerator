@@ -26,10 +26,10 @@ fi
 rm -f run_rtl.f          # Remove old file list
 mkdir -p fsdb           # Create directory for waveform files (FSDB)
 
-# Search for all Verilog (.v) and SystemVerilog (.sv) files in specified directories
+# Search for all Verilog (.v) and SystemVerilog (.sv) files in rtl/, tb/ and sim_model/
 # and save their paths into run_rtl.f for VCS compilation.
 echo "Generating file list: run_rtl.f"
-find rtl tb -type f \( -name "*.v" -o -name "*.sv" \) | sort > run_rtl.f
+find rtl tb sim_model -type f \( -name "*.v" -o -name "*.sv" \) | sort > run_rtl.f
 
 # 3. Execute VCS Compilation and Simulation
 # -R: Run simulation executable immediately after compilation
