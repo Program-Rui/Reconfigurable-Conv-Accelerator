@@ -54,6 +54,7 @@
     1. **上傳**：需要上傳的資料夾（通常是 `00_sim/`、`01_rtl/`，工作站上保持相同的目錄結構）。
     2. **刪除**：該階段刪除、搬移或改名的檔案。整個資料夾上傳不會刪除工作站上的舊檔，而 `run_rtl.sh` 會編譯 `rtl/`、`tb/` 下所有檔案，舊檔留著可能造成同名 module 衝突，所以要明確列出工作站上需刪除的路徑；沒有則寫「無」。
   - 不需上傳：`docs/`、`CLAUDE.md`、`README.md`、`background.pdf`、`.git*` 設定檔，以及 `00_sim/golden_data/`（在工作站產生）。
+  - **工作站的互動 shell 是 csh / tcsh**：給使用者的指令必須相容 csh（例如合併 stderr 用 `|&`，不可用 `2>&1`；不可用 bash 專屬語法）。`.sh` 腳本內部以 `bash` 執行，不受影響。
   - 所有要上傳的檔案必須是 LF 換行（`.gitattributes` 已強制），否則 Linux 上的 `.sh` 會出現 `$'\r': command not found`。
 - **腳本職責分離**：`00_sim/gen_golden.sh` 只產生測資；`01_rtl/run_rtl.sh` 只做 RTL 編譯 / 模擬 / 波形，不混入其他工作。
 
