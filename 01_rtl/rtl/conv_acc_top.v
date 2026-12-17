@@ -1,0 +1,181 @@
+`default_nettype none
+
+// Reconfigurable convolution accelerator, top level
+// (docs/architecture_plan.md sections 1, 6, 7).
+//
+//   host ports -> IFMAP / WEIGHT SRAM (written only while busy = 0)
+//   start      -> conv_ctrl runs every tile of the layer:
+//                 ifmap_feeder / weight_feeder -> pe_array (8x8, output stationary)
+//   drain      -> output stream, one pixel x 8 output channels per cycle,
+//                 no backpressure
+//
+// Output beat: out_data lane j (bits [32j+31:32j]) is the INT32 result of
+// output channel out_oc_base + j at flattened output pixel out_pixel
+// (oy * OW + ox); only lanes with out_lane_mask[j] = 1 are real outputs.
+module conv_acc_top (
+    input  wire         clk,
+    input  wire         rst_n,
+    // layer configuration (sampled with start)
+    input  wire [1:0]   cfg_mode,          // 0 STD, 1 DW, 2 PW
+    input  wire [4:0]   cfg_h,
+    input  wire [4:0]   cfg_w,
+    input  wire [5:0]   cfg_cin,
+    input  wire [5:0]   cfg_cout,
+    input  wire         cfg_pad,
+    input  wire         start,
+    output wire         busy,
+    output wire         done,
+    // host SRAM write ports (ignored while busy)
+    input  wire         host_ifmap_we,
+    input  wire [9:0]   host_ifmap_addr,
+    input  wire [63:0]  host_ifmap_wdata,
+    input  wire         host_weight_we,
+    input  wire [10:0]  host_weight_addr,
+    input  wire [63:0]  host_weight_wdata,
+    // output stream
+    output wire         out_valid,
+    output wire [255:0] out_data,
+    output wire [7:0]   out_lane_mask,
+    output wire [7:0]   out_pixel,
+    output wire [5:0]   out_oc_base,
+    output wire         out_last
+);
+    // ---------------------------------------------------------------- controller
+    wire       lc_k3, lc_dw, lc_pad;
+    wire [4:0] lc_h, lc_w, lc_oh, lc_ow;
+    wire [1:0] lc_cg_last;
+    wire [7:0] lc_ch_mask;
+    wire       layer_start, tile_start, tile_new_pt;
+    wire [1:0] tile_cg;
+    wire       issue_valid, issue_last;
+    wire       drain;
+
+    conv_ctrl u_ctrl (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .cfg_mode     (cfg_mode),
+        .cfg_h        (cfg_h),
+        .cfg_w        (cfg_w),
+        .cfg_cin      (cfg_cin),
+        .cfg_cout     (cfg_cout),
+        .cfg_pad      (cfg_pad),
+        .start        (start),
+        .busy         (busy),
+        .done         (done),
+        .lc_k3        (lc_k3),
+        .lc_dw        (lc_dw),
+        .lc_pad       (lc_pad),
+        .lc_h         (lc_h),
+        .lc_w         (lc_w),
+        .lc_oh        (lc_oh),
+        .lc_ow        (lc_ow),
+        .lc_cg_last   (lc_cg_last),
+        .lc_ch_mask   (lc_ch_mask),
+        .layer_start  (layer_start),
+        .tile_start   (tile_start),
+        .tile_new_pt  (tile_new_pt),
+        .tile_cg      (tile_cg),
+        .issue_last   (issue_last),
+        .drain        (drain),
+        .out_valid    (out_valid),
+        .out_pixel    (out_pixel),
+        .out_oc_base  (out_oc_base),
+        .out_lane_mask(out_lane_mask),
+        .out_last     (out_last)
+    );
+
+    // ---------------------------------------------------------------- IFMAP path
+    wire        ifm_feed_ceb;
+    wire [9:0]  ifm_feed_addr;
+    wire [63:0] ifm_q;
+    wire [63:0] ifmap_left;
+    wire [7:0]  first_left;
+
+    ifmap_feeder u_ifmap_feeder (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .cfg_k3       (lc_k3),
+        .cfg_dw       (lc_dw),
+        .cfg_pad      (lc_pad),
+        .cfg_h        (lc_h),
+        .cfg_w        (lc_w),
+        .cfg_oh       (lc_oh),
+        .cfg_ow       (lc_ow),
+        .cfg_cg_last  (lc_cg_last),
+        .cfg_last_mask(lc_ch_mask),
+        .layer_start  (layer_start),
+        .tile_start   (tile_start),
+        .tile_new_pt  (tile_new_pt),
+        .tile_cg      (tile_cg),
+        .issue_valid  (issue_valid),
+        .issue_last   (issue_last),
+        .sram_ceb     (ifm_feed_ceb),
+        .sram_addr    (ifm_feed_addr),
+        .sram_q       (ifm_q),
+        .ifmap_left   (ifmap_left),
+        .first_left   (first_left)
+    );
+
+    // The host owns the port while idle, the feeder while busy.
+    sram_sp_wrapper #(
+        .WIDTH     (64),
+        .DEPTH     (1024),
+        .ADDR_WIDTH(10)
+    ) u_ifmap_sram (
+        .clk (clk),
+        .ceb (busy ? ifm_feed_ceb  : ~host_ifmap_we),
+        .web (busy ? 1'b1          : ~host_ifmap_we),
+        .addr(busy ? ifm_feed_addr : host_ifmap_addr),
+        .d   (host_ifmap_wdata),
+        .q   (ifm_q)
+    );
+
+    // ---------------------------------------------------------------- WEIGHT path
+    wire        wgt_feed_ceb;
+    wire [10:0] wgt_feed_addr;
+    wire [63:0] wgt_q;
+    wire [63:0] weight_top;
+
+    weight_feeder u_weight_feeder (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .cfg_dw     (lc_dw),
+        .tile_start (tile_start),
+        .tile_new_pt(tile_new_pt),
+        .step_valid (issue_valid),
+        .sram_ceb   (wgt_feed_ceb),
+        .sram_addr  (wgt_feed_addr),
+        .sram_q     (wgt_q),
+        .weight_top (weight_top)
+    );
+
+    sram_sp_wrapper #(
+        .WIDTH     (64),
+        .DEPTH     (1152),
+        .ADDR_WIDTH(11)
+    ) u_weight_sram (
+        .clk (clk),
+        .ceb (busy ? wgt_feed_ceb  : ~host_weight_we),
+        .web (busy ? 1'b1          : ~host_weight_we),
+        .addr(busy ? wgt_feed_addr : host_weight_addr),
+        .d   (host_weight_wdata),
+        .q   (wgt_q)
+    );
+
+    // ---------------------------------------------------------------- PE array
+    pe_array #(
+        .N         (8),
+        .DATA_WIDTH(8),
+        .ACC_WIDTH (32)
+    ) u_pe_array (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .ifmap_left(ifmap_left),
+        .first_left(first_left),
+        .weight_top(weight_top),
+        .drain     (drain),
+        .acc_bottom(out_data)
+    );
+endmodule
+
+`default_nettype wire

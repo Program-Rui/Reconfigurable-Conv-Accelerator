@@ -232,7 +232,7 @@ else               acc <= acc + ifmap_in * weight_in;
 ## 6. Drain 與輸出串流
 
 ### 6.1 Drain
-- 最後一步 s = RED − 1 於 cycle `T0 + 4 + RED − 1 + 14` 到達 PE(7, 7)（§4.6、§5.3 的時序）；之後 `drain` 拉高 8 個 cycle。
+- 最後一步 s = RED − 1 於 cycle `T0 + 4 + RED − 1 + 14 = T0 + RED + 17` 到達 PE(7, 7)（§4.6、§5.3 的時序）；`drain` 於 T0 + RED + 18 .. T0 + RED + 25 拉高 8 個 cycle（P4 實作）。
 - Drain 時 acc 往下移，底列（row 7）每 cycle 輸出一個 row：第 d 個 drain cycle 輸出原 row `7 − d`，也就是 pixel `8·pt + 7 − d`。
 - 選擇「往下」drain 的原因：row r 在 drain 第 r cycle 後就不再被使用，後續的 tile overlap 優化（§10）可以直接在這個基礎上進行。
 
@@ -275,31 +275,34 @@ else               acc <= acc + ifmap_in * weight_in;
 ### 7.3 控制埠
 - `start`（idle 時的 1-cycle pulse）、`busy`、`done`（整層完成的 1-cycle pulse）。
 
-### 7.4 FSM
+### 7.4 FSM（P4 實作：`conv_ctrl`）
 ```
-IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> DRAIN (8 cycles)
-                  ^                                                                  |
-                  +------------------------ next tile -------------------------------+
-                                                     last tile --> DONE (pulse) --> IDLE
+IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> FEED (next tile)
+                                                                         +--> IDLE + done pulse (last tile)
 ```
-- FEED：feeder 依 §4 / §5 的時序發出 SRAM 讀取。
-- FLUSH：等待最後的資料抵達 PE(7, 7)（2N − 2 + SRAM 延遲）。
-- DRAIN：8 cycle，同時驅動輸出串流。
-- 計數器：`step`（歸約步）、`pt`、`cot/cg`，皆為簡單遞增計數。
+- `start`（IDLE 時）鎖存 config 並算出 feeder 需要的靜態值（OH、OW、CG−1、channel 遮罩等），同一個 cycle 發出第一個 `tile_start`（含 `layer_start`）。
+- FEED：歸約步由 feeder 自行排序；控制器只等 `issue_last`（T0 + RED）。
+- POST：`pc` = issue_last 之後的 cycle 數。
+  - pc 18..25：`drain`，同時輸出 8 筆 beat（row 7 先出）。
+  - pc 22：下一個 tile 的 `tile_start`；它的第 0 步在 pc 26 才到 PE(0, 0)，剛好在 drain 之後（已用 Python 逐 cycle 模型確認再早 1 cycle 就會出錯）。
+  - pc 25：最後一個 tile → 下一個 cycle `done`、`busy` 降低；否則更新 `pt / ot` 回到 FEED。
+- 每個 tile 需要 **RED + 22** cycles；整層從 `start` 到 `done` 為 **tiles · (RED + 22) + 5** cycles（top testbench 逐 case 檢查這個數字）。
+- 計數器只有 `pc`（5 bit）、`pt`（5 bit）、`ot`（2 bit）。輸出 pixel 是否有效需要 P = OH · OW：在 `start` 之後以一個 5 × 5 bit 乘法算一次並暫存（只用在 drain 判斷，不在任何位址路徑上）。
+- `done` 的同一個 cycle 即可再送 `start`（back-to-back）。
 
 ---
 
-## 8. 效能估算（baseline，tile ≈ RED + 24 cycles）
+## 8. 效能（P4 實測，tile = RED + 22 cycles，整層 + 5）
 
-| 測例 | tiles | RED | 總 cycles（估） | MACs | MACs/cycle | 利用率 |
+| 測例 | tiles | RED | 總 cycles | MACs | MACs/cycle | 利用率 |
 |---|---|---|---|---|---|---|
-| PDF STD 5×5×4→8, pad 0 | 2 | 72 | ≈ 192 | 2592 | 13.5 | 21% |
-| PDF DW 5×5×4, pad 0 | 2 | 72 | ≈ 192 | 324 | 1.7 | 3% |
-| PDF PW 5×5×4→8 | 4 | 8 | ≈ 128 | 800 | 6.3 | 10% |
-| STD 8×8×8→8, pad 1 | 8 | 72 | ≈ 768 | 36864 | 48 | 75% |
-| STD 16×16×32→32, pad 1 | 128 | 288 | ≈ 39936 | 2359296 | 59 | 92% |
+| PDF STD 5×5×4→8, pad 0 | 2 | 72 | 193 | 2592 | 13.4 | 21% |
+| PDF DW 5×5×4, pad 0 | 2 | 72 | 193 | 324 | 1.7 | 3% |
+| PDF PW 5×5×4→8 | 4 | 8 | 125 | 800 | 6.4 | 10% |
+| STD 8×8×8→8, pad 1 | 8 | 72 | 757 | 36864 | 48.7 | 76% |
+| STD 16×16×32→32, pad 1 | 128 | 288 | 39685 | 2359296 | 59.5 | 93% |
 
-- 小層的利用率主要受限於每 tile 固定開銷（skew 14 + drain 8 + 延遲 2），以及 Cin 小於 8 時補 0 的浪費。
+- 小層的利用率主要受限於每 tile 固定開銷（feeder 延遲 4 + skew 14 + drain 8 − 與下個 tile 重疊 4），以及 Cin 小於 8 時補 0 的浪費。
 - 大層接近峰值，符合「面積優先」的取捨；之後由 §10 的優化改善。
 
 ---
