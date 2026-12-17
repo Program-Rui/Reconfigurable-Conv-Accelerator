@@ -36,7 +36,7 @@
 
 ### 3.2 PR 與 commit 規則
 - **合併一律透過 GitHub Pull Request**：Claude 負責 push 分支並開啟 PR（`plan/*`、`feature/*` → `dev`；`dev` → `main`），**由使用者自行在 GitHub 上點擊 Merge**。Claude 不得自行合併 PR、不得在本機合併後 push 到 `dev` / `main`、不得開啟 auto-merge。
-- PR 說明需列出：本階段內容、驗證結果（含使用者回報的截圖結論）、後續事項。
+- PR 說明需列出：本階段內容、驗證結果（含使用者回報的截圖結論）、**工作站同步清單**（見 §4）、後續事項。
 - 不得改寫已 push 的歷史（rebase / force push / reset）。
 - Commit message 使用英文，格式 `<type>: <summary>`（type：`docs` / `feat` / `fix` / `test` / `refactor` / `chore`）。
 
@@ -48,6 +48,14 @@
   - 最後一行為總結 banner（例如 `ALL 12 TESTS PASSED` / `3 OF 12 TESTS FAILED`）。
   - 避免逐 cycle 的大量 log；除錯 log 需以 plusarg 開關（預設關閉）。
 - Python golden model 可在本機執行驗證。
+- **測試向量在工作站產生，不 commit 進 repo**（`00_sim/golden_data/` 列於 `.gitignore`）：以 `00_sim/gen_golden.sh` 產生，產生器印出的 `DATA CHECKSUM` 用來確認工作站與開發端的資料一致。
+- **工作站同步**：工作站沒有 git，使用者以腳本把本機的資料夾**整個上傳**到工作站。因此：
+  - 每個階段的 PR 說明與 Claude 的回報都必須附上「**工作站同步清單**」：
+    1. **上傳**：需要上傳的資料夾（通常是 `00_sim/`、`01_rtl/`，工作站上保持相同的目錄結構）。
+    2. **刪除**：該階段刪除、搬移或改名的檔案。整個資料夾上傳不會刪除工作站上的舊檔，而 `run_rtl.sh` 會編譯 `rtl/`、`tb/` 下所有檔案，舊檔留著可能造成同名 module 衝突，所以要明確列出工作站上需刪除的路徑；沒有則寫「無」。
+  - 不需上傳：`docs/`、`CLAUDE.md`、`README.md`、`background.pdf`、`.git*` 設定檔，以及 `00_sim/golden_data/`（在工作站產生）。
+  - 所有要上傳的檔案必須是 LF 換行（`.gitattributes` 已強制），否則 Linux 上的 `.sh` 會出現 `$'\r': command not found`。
+- **腳本職責分離**：`00_sim/gen_golden.sh` 只產生測資；`01_rtl/run_rtl.sh` 只做 RTL 編譯 / 模擬 / 波形，不混入其他工作。
 
 ## 5. RTL 撰寫規範
 - RTL 使用 Verilog-2001 可合成寫法（`.v`）；testbench 使用 SystemVerilog（`.sv`）。
