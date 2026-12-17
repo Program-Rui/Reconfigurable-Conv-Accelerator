@@ -5,6 +5,7 @@
 // Run:     cd 01_rtl && bash run_rtl.sh conv_acc_top
 // Options (rerun the compiled ./simv): +CASE=<name>, +GOLDEN_DIR=<dir>
 //          (default ../00_sim/golden_data)
+// GLS:     bash 02_syn/run_gls.sh <period_ns>  (sets TB_CLK_PERIOD, default 10 ns)
 //
 // Every case of golden_data/case_list.txt:
 //   1. loads ifmap_sram.hex / weight_sram.hex through the host ports,
@@ -24,8 +25,12 @@ module tb_conv_acc_top;
     localparam integer MODE_DW  = 1;
     localparam integer MODE_PW  = 2;
 
+    // Clock period in ns; run_gls.sh sets it to the synthesis period.
+`ifndef TB_CLK_PERIOD
+`define TB_CLK_PERIOD 10.0
+`endif
     logic clk = 1'b0;
-    always #5 clk = ~clk;
+    always #(`TB_CLK_PERIOD / 2.0) clk = ~clk;
     integer cyc = 0;
     always @(posedge clk) cyc <= cyc + 1;
 
@@ -190,7 +195,7 @@ module tb_conv_acc_top;
         forever begin
             @(negedge clk);
             if (reset_at >= 0 && cyc - start_cyc == reset_at) begin
-                #2 rst_n = 1'b0;
+                #(`TB_CLK_PERIOD / 5.0) rst_n = 1'b0;
                 @(negedge clk);
                 quiet_host();
                 rst_n = 1'b1;

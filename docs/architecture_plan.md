@@ -374,8 +374,23 @@ LEF 尺寸（使用者查詢）：
 ### 9.2 其他
 - 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
 - 位址路徑只有拼接、計數器、小型比較器 → critical path 預期為 PE 的乘加。
-- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；SRAM 需求 17 KB，以 macro 拼接實作（§9.1，方案 A 共 10 顆 512 × 45）。
+- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；SRAM 需求 17 KB，以 macro 拼接實作（§9.1.1，共 9 顆）。
 - SDC 初始時脈週期在合成階段掃描決定（P5）。
+
+### 9.3 合成與 GLS 流程（P5，core = `conv_acc_top`）
+| 腳本 | 工作 | 產出 |
+|---|---|---|
+| `02_syn/run_syn.sh [period_ns]` | 自動在 `ADFP_IP` 下找 `N16ADFP_StdCelltt0p8v25c.db`、`N16ADFP_SRAM_tt0p8v0p8v25c_100a.db`，以 `dc_shell` 執行 `scripts/syn_core.tcl` | `02_syn/core/`：netlist、SDF、SDC、DDC、`reports/`、`syn.log`；最後印出摘要 |
+| `02_syn/run_gls.sh [period_ns] [plusargs]` | 找 stdcell 與兩顆 TS1N 的 Verilog 模型，用 VCS 模擬 netlist + SDF，testbench 沿用 `tb_conv_acc_top.sv` | testbench 的逐 case 結果與 banner |
+
+- RTL 以 `` `define ADFP_SRAM `` 讀入，所以 `sram_sp_macro` 直接 instance TS1N macro，DC 從 SRAM `.db` 取得時序（hard macro，不合成）。
+- `compile_ultra` + `set_max_area 0`：在滿足時脈的前提下壓面積。
+- SDC（`scripts/core.sdc`）：
+  - 時脈週期由參數決定（預設 1.0 ns），setup uncertainty 5%，hold uncertainty 0.02 ns；clock / reset 為 ideal network（APR 再建樹），reset 設 false path。
+  - 資料輸入 / 輸出各給半個週期：testbench 在負緣驅動、在負緣取樣；到晶片層級時 core 的每個埠都接 `conv_acc_io` 的暫存器（`docs/chip_io_plan.md`）。
+- 摘要列出：總面積、macro 面積與顆數、最差 setup slack、TNS、error / latch / 無法解析的 reference / 違反約束的數量；全部為 0 時印 `SYN CLEAN`。
+- 頻率探索：從 1.0 ns 開始，依 slack 逐步縮短週期，找出能 `SYN CLEAN` 的最小週期，再以該週期跑 GLS ①。
+- testbench 以 `` `TB_CLK_PERIOD ``（預設 10 ns）設定時脈，GLS 時由 `run_gls.sh` 帶入合成週期。
 
 ---
 

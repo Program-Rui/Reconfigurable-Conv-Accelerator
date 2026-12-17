@@ -30,8 +30,9 @@ WEIGHT_ADDR_BITS = 11
 MODE_CODE = {'std': 0, 'dw': 1, 'pw': 2}
 # Cycle count of the RTL (docs/architecture_plan.md sections 7.4 and 8):
 # every tile takes RED + TILE_OVERHEAD cycles (feeder latency 4, skew 2(N-1),
-# drain N), plus LAYER_OVERHEAD from start to done.
-TILE_OVERHEAD = 4 + 2 * (N - 1) + N
+# drain N, minus the 4 cycles the next tile overlaps the drain), plus
+# LAYER_OVERHEAD from start to done.
+TILE_OVERHEAD = 4 + 2 * (N - 1) + N - 4
 LAYER_OVERHEAD = 5
 
 
