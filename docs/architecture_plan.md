@@ -190,10 +190,17 @@ else               acc <= acc + ifmap_in * weight_in;
 - SRAM Q 與 row 暫存器之間有一個**共享** byte mask：最後一組 cg 中 `8·cg + i ≥ Cin` 的 byte 清為 0。
 - 保證 SRAM 中未初始化的值（模擬時為 X）不會進入陣列。
 
-### 4.6 時序（相對於 tile 的 feed 起點，實作時以 TB 精確驗證）
-- Row r 在 cycle `8k + c_lo + r` 送出 macro-step k 的第 c_lo 個 channel。
-- 取 (row r, macro-step k) 的 SRAM 讀取於 cycle `8k + r − 2` 發出（SRAM 1 cycle latency + 1 cycle 載入）。
-- 也就是在 cycle t，位址產生器服務 row `(t + 2) mod 8`、macro-step `floor((t + 2) / 8)`。
+### 4.6 時序（P3 實作並以 `tb_ifmap_feeder` 驗證）
+- T0 = `tile_start` 為 high 的 cycle；u = 8k + r 為發出序號（macro-step k、row r）。
+- Pipeline：
+  - A（cycle T0+1+u）：計算 row r 的座標、zero-padding 判斷與 SRAM 位址。
+  - B（T0+2+u）：位址 / CEB 暫存器驅動 SRAM。
+  - C（T0+3+u）：SRAM Q 經 channel 遮罩後載入 row r 的 word 暫存器。
+  - T0+4+u 起由 row 暫存器逐 byte 送出。
+- 因此 **row r 於 cycle `T0 + 4 + s + r` 送出第 s 步**（`first` 與第 0 步同時）。
+- `issue_valid` 於 T0+1 .. T0+RED 為 high，`issue_last` 於 T0+RED；下一個 `tile_start` 最早可在 `issue_last` 同一個 cycle（tile 之間無空檔）。
+- 與原規劃的差異：SRAM 位址多一級暫存器（A → B），讓座標加法 / 邊界比較不和 SRAM setup 串在同一條路徑上，換取頻率；代價約 11 flops、延遲多 1 cycle。
+- Row 座標存在 8 筆旋轉 shift register（head = 正在發出的 row）。新 pixel tile 的 row 座標 = 前一個 row 的座標 +1（換列時 wrap），`layer_start` 時從 pixel 0 開始，不需要另存「下一個 pixel」座標。
 
 ---
 
@@ -209,22 +216,23 @@ else               acc <= acc + ifmap_in * weight_in;
 | DW | `W_dw(m, n, c = 8·cg + j)` | `cg → m → n` | CG · 9 |
 
 - 超出 Cin / Cout 的位置一律填 0（由 generator 保證）。
-- 位址 = `tile_base + step_counter`，`tile_base` 在換 tile 時以加法累進 → **只需計數器與加法器，無乘法**。
+- 因為 tile 迴圈是 pixel tile 在外、channel tile 在內，同一個 pixel tile 內各 tile 使用的 weight word 是連續的：位址就是一個計數器，**新的 pixel tile 歸零，否則接續上一個 tile** → 只需一個 11-bit 計數器，無乘法、無 tile_base 加法。
 
 ### 5.2 讀取方式
 - STD / PW：每個歸約步讀 1 個 word（每 cycle 1 次）。
 - DW：同一 macro-step 的 8 個 cycle 重複讀同一個位址（不加 64b 保持暫存器，以省面積），再以 one-hot mask 只保留 byte `c_lo`。
 
-### 5.3 Column skew
-- Column c 需延遲 c cycle → 三角形延遲暫存器，共 0 + 1 + … + 7 = 28 bytes = **224 flops**。
-- 時序：歸約步 s 的 word 於 cycle `s − 1` 發出讀取，cycle s 得到資料，column c 於 `s + c` 進入陣列上緣；ifmap row r 於 `s + r` 進入左緣 → 在 PE(r, c) 於 `s + r + c` 相遇。
+### 5.3 Column skew 與時序（P3 實作並以 `tb_weight_feeder` 驗證）
+- SRAM Q 經遮罩（DW one-hot、閒置時清 0）後先進入一級 64b 暫存器（column 0 的輸出），column c 再加 c 級延遲 → 8 + 28 = 36 bytes = **288 flops**。
+- 時序：`step_valid` 接 `ifmap_feeder.issue_valid`（T0+1 .. T0+RED）。第 j 步於 T0+1+j 發出，位址暫存器於 T0+2+j 驅動 SRAM，Q 於 T0+3+j 有效，**column c 於 `T0 + 4 + j + c` 進入陣列上緣**；ifmap row r 於 `T0 + 4 + j + r` 進入左緣 → 在 PE(r, c) 於 `T0 + 4 + j + r + c` 相遇。
+- 與原規劃的差異：原規劃 column 0 直接取 SRAM Q（224 flops），但這樣「SRAM 讀取時間 + 8×8 乘法 + 32b 加法」會串成同一條路徑而成為 critical path；改成先暫存一級，多 64 flops、延遲多 1 cycle。
 
 ---
 
 ## 6. Drain 與輸出串流
 
 ### 6.1 Drain
-- 最後一步 s = RED − 1 於 cycle `RED − 1 + 14` 到達 PE(7, 7)；之後 `drain` 拉高 8 個 cycle。
+- 最後一步 s = RED − 1 於 cycle `T0 + 4 + RED − 1 + 14` 到達 PE(7, 7)（§4.6、§5.3 的時序）；之後 `drain` 拉高 8 個 cycle。
 - Drain 時 acc 往下移，底列（row 7）每 cycle 輸出一個 row：第 d 個 drain cycle 輸出原 row `7 − d`，也就是 pixel `8·pt + 7 − d`。
 - 選擇「往下」drain 的原因：row r 在 drain 第 r cycle 後就不再被使用，後續的 tile overlap 優化（§10）可以直接在這個基礎上進行。
 
@@ -298,11 +306,54 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 
 ## 9. 合成 / APR 考量（ADFP TSMC 16nm）
 
-- **SRAM macro**：`sram_sp_wrapper` 以參數 `DEPTH`、`WIDTH` 選擇 macro。預期 ADFP 單埠 SRAM 的介面為 `CLK / CEB / WEB / A / D / BWEB / Q`（另有 `RTSEL`、`WTSEL` 等 timing 腳位，接固定值）。
-  - **待使用者確認**：memory compiler 可產生的 macro 名稱，以及 64 × 1024、64 × 1152 是否為合法組態（若 1152 不支援，改用 2048 深度或拆成兩顆 macro）。
+- **SRAM macro**：`sram_sp_wrapper` 以參數 `DEPTH`、`WIDTH` 選擇 macro。
+  - ADFP 單埠 SRAM 腳位（使用者提供的範例 `TS1N16ADFPCLLLVTA512X45M4SWSHOD`）：`SLP, DSLP, SD, PUDELAY, CLK, CEB, WEB, A, D, BWEB, RTSEL, WTSEL, Q`。
+  - wrapper 的接法（P3 已實作）：`SLP / DSLP / SD` 接 0（不使用省電模式）、`BWEB` 接 0（整個 word 寫入）、`RTSEL / WTSEL` 以參數給定（預設 `2'b01`，**待 datasheet 確認建議值**）、`PUDELAY` 不接。
+  - 模擬用的 `01_rtl/sim_model/sram_sp_model.v` 與 macro 腳位相同，P5 換成真 macro 時只需改 module 名稱。
+  - ADFP 提供的 memory macro（使用者提供完整清單，2026-12-17）。TSMC 命名中 `TS1N` 是單埠 SRAM，`TS6N` 是 two-port register file（一讀一寫，接腳不同）：
+
+    | 種類 | 型號 | words × bits |
+    |---|---|---|
+    | 單埠 SRAM | `TS1N16ADFPCLLLVTA512X45M4SWSHOD` | 512 × 45 |
+    | 單埠 SRAM | `TS1N16ADFPCLLLVTA128X64M4SWSHOD` | 128 × 64 |
+    | 單埠 SRAM | `TS1N16ADFPCLLLVTA16X88M2SWSHOD`、`...16X96M2SWSHOD` | 16 × 88、16 × 96 |
+    | two-port RF | `TS6N16ADFPCLLLVTA128X64M4FWSHOD`、`...128X32M4FWSHOD` | 128 × 64、128 × 32 |
+    | two-port RF | `TS6N16ADFPCLLLVTA16X120M2FWSHOD`、`...16X72M2FWSHOD`、`...16X32M2FWSHOD`、`...32X32M2FWSHOD` | 16 / 32 words |
+
+  - 本設計的 SRAM 只需單埠（Host 寫入與引擎讀取不同時發生），16 / 32 words 的 macro 太淺，所以候選只有 **512 × 45** 與 **128 × 64** 兩種單埠 macro；都比需求小，因此改用多顆 macro 拼接（§9.1）。
+  - 選擇方式：`sram_sp_wrapper` 定義 `ADFP_SRAM` 時直接實例化上表的 `TS1N` macro（512 × 45 或 128 × 64），否則使用 pin 相容的行為模型；其他尺寸會實例化不存在的 module，讓 elaboration 直接報錯。
+
+### 9.1 SRAM 拼接（multi-macro wrapper，P3 實作）
+`sram_sp_wrapper` 改成通用的拼接 wrapper，對外介面（`ceb / web / addr / d / q`，讀取延遲 1 cycle）**完全不變**，feeder 與 testbench 都不用改。
+
+| 參數 | 意義 |
+|---|---|
+| `MACRO_WORDS`、`MACRO_BITS`、`MACRO_ADDR_WIDTH` | 單顆 macro 的組態（預設 512、45、9） |
+| `COLS = ceil(WIDTH / MACRO_BITS)` | 寬度方向並排的顆數（高位多出的 bit 寫 0、讀出丟棄） |
+| `ROWS = ceil(DEPTH / MACRO_WORDS)` | 深度方向的 bank 數 |
+
+- **Bank 選擇**：`bank = addr[ADDR_WIDTH-1:9]`，`addr[8:0]` 接每顆 macro 的 `A`。只有被選到的 bank 拉低 `CEB`（其他 bank 不動作，省功耗）；`WEB`、`D` 共用。
+- **讀出**：`bank` 在讀取時暫存一級（`bank_q`），用來從各 bank 的 `Q` 選出結果。未讀取時 `bank_q` 不變，所以 `q` 和單顆 macro 一樣「保持上一次讀出的值」。
+- **時序**：只在 SRAM `Q` 之後多一個 2:1（ifmap）或 3:1（weight）mux；兩個 feeder 的 `Q` 之後本來就接暫存器（§4.6、§5.3），不影響「SRAM 輸出不直接進乘法器」的原則。
+
+候選組合（同一顆 SRAM 內使用同一種 macro）：
+
+| SRAM | 需求 | 方案 | 拼接 | macro 數 | 容量使用率 | Q 之後的 mux |
+|---|---|---|---|---|---|---|
+| IFMAP | 64 × 1024 | A：512 × 45 | 2 寬 × 2 深 | 4 | ≈ 71% | 2:1 |
+| IFMAP | 64 × 1024 | B：128 × 64 | 1 寬 × 8 深 | 8 | 100% | 8:1 |
+| WEIGHT | 64 × 1152 | A：512 × 45 | 2 寬 × 3 深 | 6 | ≈ 53% | 3:1 |
+| WEIGHT | 64 × 1152 | B：128 × 64 | 1 寬 × 9 深 | 9 | 100% | 9:1 |
+
+- 128 × 32 只有 two-port 版本，不列入候選（wrapper 的拼接邏輯仍以 128 × 32 尺寸在 testbench 測試 2 寬 × 9 深的情況）。
+- **選擇依據是實際 macro 面積**：A 的 bit 數較多但顆數少；B 沒有浪費但顆數多、每顆的周邊電路（decoder、sense amp）比例較高。要等使用者提供三種 macro 的面積（datasheet 或 LEF 的寬 × 高）後於 P5 決定；在那之前預設方案 A。
+- 若面積顯示混用較好（例如 WEIGHT 用 4 顆 512 × 45 放前 1024 word，再用 1 顆 128 × 64 放最後 128 word，共 5 顆），wrapper 再擴充成非均勻 bank；對外介面不變。
+- 模擬時每顆 macro 都是 pin 相容的 `sram_sp_model`，P3 的 feeder testbench 以方案 A 同時驗證拼接；`tb_sram_sp_wrapper` 另外測所有拼法。
+
+### 9.2 其他
 - 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
 - 位址路徑只有拼接、計數器、小型比較器 → critical path 預期為 PE 的乘加。
-- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512 + 224 + 小型座標暫存器；兩顆 SRAM 共 17 KB。
+- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；SRAM 需求 17 KB，以 macro 拼接實作（§9.1，方案 A 共 10 顆 512 × 45）。
 - SDC 初始時脈週期在合成階段掃描決定（P5）。
 
 ---
@@ -367,5 +418,5 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 ---
 
 ## 13. 待確認事項
-1. ADFP SRAM macro 名稱、腳位，以及 64×1024、64×1152 組態是否可由 memory compiler 產生（P5 前確認即可）。
+1. ADFP SRAM macro：腳位與可用組態已確認（§9、§9.1）；型號已確認；尚待確認 512 × 45 與 128 × 64 兩種單埠 macro 的面積（決定方案 A / B），以及 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
 2. APR 工具（Innovus 或其他）與 ADFP 提供的 flow 範本（P7 前確認）。
