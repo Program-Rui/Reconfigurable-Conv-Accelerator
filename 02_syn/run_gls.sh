@@ -26,13 +26,13 @@ ADFP_IP=${ADFP_IP:-/usr/cad/ADFP/Executable_Package/Collaterals/IP}
 NET=core/conv_acc_top_syn.v
 SDF=core/conv_acc_top_syn.sdf
 
-# find_one <name pattern> : print the single match under ADFP_IP, or fail
+# find_one <file name> : print the single match under ADFP_IP, or fail
 find_one() {
     local hits n
-    hits=$(find "$ADFP_IP" -iname "$1" 2>/dev/null)
+    hits=$(find "$ADFP_IP" -name "$1" 2>/dev/null)
     n=$(printf '%s\n' "$hits" | grep -c .)
     if [ "$n" -ne 1 ]; then
-        echo "ERROR: $n files matching $1 under $ADFP_IP" >&2
+        echo "Error: $n files matching $1 under $ADFP_IP" >&2
         [ -n "$hits" ] && printf '  %s\n' $hits >&2
         return 1
     fi
@@ -40,10 +40,10 @@ find_one() {
 }
 
 if [ ! -f "$NET" ] || [ ! -f "$SDF" ]; then
-    echo "ERROR: $NET / $SDF not found, run bash run_syn.sh first"
+    echo "Error: $NET / $SDF not found, run bash run_syn.sh first"
     exit 1
 fi
-if [ -z "$STD_V" ]; then STD_V=$(find_one "N16ADFP_StdCell*.v") || exit 1; fi
+if [ -z "$STD_V" ]; then STD_V=$(find_one N16ADFP_StdCell.v) || exit 1; fi
 if [ -z "$SRAM_V" ]; then
     M1=$(find_one TS1N16ADFPCLLLVTA512X45M4SWSHOD.v) || exit 1
     M2=$(find_one TS1N16ADFPCLLLVTA128X64M4SWSHOD.v) || exit 1

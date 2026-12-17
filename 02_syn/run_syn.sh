@@ -31,7 +31,7 @@ find_one() {
     hits=$(find "$ADFP_IP" -name "$1" 2>/dev/null)
     n=$(printf '%s\n' "$hits" | grep -c .)
     if [ "$n" -ne 1 ]; then
-        echo "ERROR: $n files named $1 under $ADFP_IP" >&2
+        echo "Error: $n files named $1 under $ADFP_IP" >&2
         [ -n "$hits" ] && printf '  %s\n' $hits >&2
         return 1
     fi
