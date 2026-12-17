@@ -15,7 +15,7 @@
 # Use the period of the synthesis run (or a longer one).
 # Library models are searched under ADFP_IP; a model found more than once (or
 # not at all) can be given directly:
-#   csh: setenv STD_V <stdcell.v>   setenv SRAM_V "<512x45.v> <128x64.v>"
+#   csh: setenv STD_V <stdcell.v>   setenv SRAM_V <sram.v>
 # Prints the testbench summary (one line per case and a final banner).
 
 cd "$(dirname "$0")" || exit 1
@@ -44,11 +44,8 @@ if [ ! -f "$NET" ] || [ ! -f "$SDF" ]; then
     exit 1
 fi
 if [ -z "$STD_V" ]; then STD_V=$(find_one N16ADFP_StdCell.v) || exit 1; fi
-if [ -z "$SRAM_V" ]; then
-    M1=$(find_one TS1N16ADFPCLLLVTA512X45M4SWSHOD.v) || exit 1
-    M2=$(find_one TS1N16ADFPCLLLVTA128X64M4SWSHOD.v) || exit 1
-    SRAM_V="$M1 $M2"
-fi
+# All ADFP SRAM macros are in one model file (used as a -v library).
+if [ -z "$SRAM_V" ]; then SRAM_V=$(find_one N16ADFP_SRAM_100a.v) || exit 1; fi
 echo "STD_V  : $STD_V"
 echo "SRAM_V : $SRAM_V"
 
