@@ -63,7 +63,7 @@ chip_top                      (level 3: pad ring, structural netlist)
   - 寫入位址：改成晶片內自動遞增（§3.2）。
   - `out_pixel / out_oc_base / out_lane_mask`：同上，順序固定。
 - core 內部仍保留 `done`、`out_last`，供 core 層級的 testbench 檢查。
-- `in_data` 寬度做成參數 `IN_W`（8 / 16 / 32），預設 16；若課程對 pad 數有上限，可改成 8（少 8 根腳，載入時間變 2 倍）。
+- `in_data` 固定 16 bit（使用者確認 pad 數沒有上限，2026-12-17）。不再加寬：多出來的 pad 只會讓 pad ring 變大，而載入時間不算在運算時間內。
 
 ---
 
@@ -210,7 +210,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 ---
 
 ## 9. 待確認事項
-1. 課程或 ADFP 對 pad 總數有沒有上限（決定 `IN_W` 是 16 還是 8）。
-2. stdcell 的 `.db` 檔名與路徑（P5 需要）。
+1. ~~pad 總數上限~~：沒有上限（已確認）。
+2. ~~stdcell 的 `.db`~~：`N16ADFP_StdCelltt0p8v25c.db`（已確認；路徑由合成腳本自動搜尋）。
 3. stdio 的 pad cell 名稱、腳位與電源 pad 規則（P7 需要）。
 4. APR 工具與 ADFP 的 flow 範本（P8 需要）。
