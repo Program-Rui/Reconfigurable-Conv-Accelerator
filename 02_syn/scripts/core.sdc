@@ -10,6 +10,13 @@ set_clock_transition  0.03 [get_clocks clk]
 set_ideal_network [get_ports {clk rst_n}]
 set_false_path -from [get_ports rst_n]
 
+# The SRAM macros need about 0.09 ns of hold on A / D / CEB / WEB, longer
+# than a register clock-to-Q, so short register -> macro paths fail hold even
+# with an ideal clock (first run: 88 endpoints, -0.05 ns). DC adds delay cells
+# on those paths so the gate-level simulation with the DC SDF is clean; APR
+# fixes hold again after clock tree synthesis.
+set_fix_hold [get_clocks clk]
+
 # Data ports. The testbench drives inputs and samples outputs at the falling
 # edge, so both get half a period. In the chip, every core port connects to
 # a register of conv_acc_io (docs/chip_io_plan.md section 1).
