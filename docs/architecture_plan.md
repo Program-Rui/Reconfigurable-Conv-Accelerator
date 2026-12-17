@@ -349,9 +349,27 @@ IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> F
 | WEIGHT | 64 × 1152 | B：128 × 64 | 1 寬 × 9 深 | 9 | 100% | 9:1 |
 
 - 128 × 32 只有 two-port 版本，不列入候選（wrapper 的拼接邏輯仍以 128 × 32 尺寸在 testbench 測試 2 寬 × 9 深的情況）。
-- **選擇依據是實際 macro 面積**：A 的 bit 數較多但顆數少；B 沒有浪費但顆數多、每顆的周邊電路（decoder、sense amp）比例較高。要等使用者提供三種 macro 的面積（datasheet 或 LEF 的寬 × 高）後於 P5 決定；在那之前預設方案 A。
-- 若面積顯示混用較好（例如 WEIGHT 用 4 顆 512 × 45 放前 1024 word，再用 1 顆 128 × 64 放最後 128 word，共 5 顆），wrapper 再擴充成非均勻 bank；對外介面不變。
 - 模擬時每顆 macro 都是 pin 相容的 `sram_sp_model`，P3 的 feeder testbench 以方案 A 同時驗證拼接；`tb_sram_sp_wrapper` 另外測所有拼法。
+
+#### 9.1.1 面積與最終選擇（P5，使用者同意，2026-12-17）
+LEF 尺寸（使用者查詢）：
+
+| macro | 尺寸 (µm) | 面積 (µm²) | bit / µm² |
+|---|---|---|---|
+| `TS1N16ADFPCLLLVTA512X45M4SWSHOD` | 43.025 × 105.552 | 4541.4 | 5.07 |
+| `TS1N16ADFPCLLLVTA128X64M4SWSHOD` | 25.745 × 143.856 | 3703.6 | 2.21 |
+
+| SRAM | 方案 | macro 數 | 面積 (µm²) |
+|---|---|---|---|
+| IFMAP | A：4 × 512 × 45 | 4 | **18,166**（採用） |
+| IFMAP | B：8 × 128 × 64 | 8 | 29,629 |
+| WEIGHT | A：6 × 512 × 45 | 6 | 27,248 |
+| WEIGHT | B：9 × 128 × 64 | 9 | 33,332 |
+| WEIGHT | C：4 × 512 × 45（word 0..1023）+ 1 × 128 × 64（word 1024..1151） | 5 | **21,869**（採用） |
+
+- 合計 9 顆 macro、約 **40,035 µm²**（全用 512 × 45 為 45,414 µm²，省約 12%；全用 128 × 64 為 62,961 µm²）。
+- 512 × 45 每單位面積的容量是 128 × 64 的兩倍多，所以主體用 512 × 45；只有 WEIGHT 最後 128 word 用 128 × 64，避免為了 128 word 再放一對 512 × 45。
+- 實作：`sram_sp_wrapper` 多一組「尾端 bank」參數（`TAIL_WORDS / TAIL_BITS / TAIL_ADDR_WIDTH`）。主體為 `(DEPTH − TAIL_WORDS) / MACRO_WORDS` 個 bank，尾端 bank 是 bank 編號 `MAIN_ROWS`，只在位址落在 `[DEPTH − TAIL_WORDS, DEPTH)` 時啟動；讀出 mux 仍是 3:1。單顆 macro 的實例化（行為模型或 ADFP macro）集中在 `sram_sp_macro`。
 
 ### 9.2 其他
 - 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
@@ -421,5 +439,5 @@ IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> F
 ---
 
 ## 13. 待確認事項
-1. ADFP SRAM macro：腳位與可用組態已確認（§9、§9.1）；型號已確認；尚待確認 512 × 45 與 128 × 64 兩種單埠 macro 的面積（決定方案 A / B），以及 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
+1. ADFP SRAM macro：腳位與可用組態已確認（§9、§9.1）；型號、面積與拼法已確認（§9.1.1）；`RTSEL / WTSEL` 建議值未找到，暫用 `2'b01`，P5 以 ADFP 的 Verilog 模型模擬確認。
 2. APR 工具（Innovus 或其他）與 ADFP 提供的 flow 範本（P7 前確認）。
