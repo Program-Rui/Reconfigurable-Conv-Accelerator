@@ -237,6 +237,8 @@ else               acc <= acc + ifmap_in * weight_in;
 - 選擇「往下」drain 的原因：row r 在 drain 第 r cycle 後就不再被使用，後續的 tile overlap 優化（§10）可以直接在這個基礎上進行。
 
 ### 6.2 輸出介面（無 backpressure，接收端每 cycle 都必須能接收）
+> P6 起改為 32-bit 串流（方案 A），見 `docs/chip_io_plan.md` §4；本節描述 P4 的介面。
+
 | Port | 寬度 | 說明 |
 |---|---|---|
 | `out_valid` | 1 | 本 cycle 輸出有效（padding slot p ≥ P 不輸出） |
@@ -412,9 +414,12 @@ IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> F
 | P2 | `feature/pe-array` | `pe`、`pe_array`、unit TB；HW2 遺留檔移至 `01_rtl/legacy/` | VCS 截圖 PASS |
 | P3 | `feature/sram-feeders` | SRAM wrapper + model、`ifmap_feeder`、`weight_feeder`、unit TB；`run_rtl.sh` 納入 `sim_model/` | VCS 截圖 PASS |
 | P4 | `feature/controller-top` | `conv_ctrl`、`conv_acc_top`、top TB 全 test matrix | 全部 PASS → **`dev` 合併進 `main`**（功能 RTL 大階段） |
-| P5 | `feature/synthesis` | DC 腳本、SDC、SRAM macro 整合、面積 / 時序報告 | 使用者確認報告 |
-| P6（選做） | `feature/dw-dataflow-b`、`feature/tile-overlap` | §10 優化 | 效能提升且全部 PASS |
-| P7 | `feature/apr` | APR 流程、post-layout gate-level simulation | 完成後 **`dev` 合併進 `main`** |
+| P5 | `feature/synthesis` | SRAM macro 拼接、core 的 DC 腳本與 SDC、合成 ① / GLS ① | 使用者確認報告、GLS ① PASS |
+| P6 | `feature/output-stream` | 方案 A 輸出串流（core 變更） | 見 `docs/chip_io_plan.md` §8 |
+| P7 | `feature/chip-io` | IO 介面、pad、合成 ② / GLS ② | 見 `docs/chip_io_plan.md` §8 |
+| P8 | `feature/apr` | 整顆晶片 APR、GLS ③ | 完成後 **`dev` 合併進 `main`** |
+
+- P5 之後的晶片層級規劃（三級架構、IO 協定、輸出串流、合成 / GLS / APR 流程）見 **`docs/chip_io_plan.md`**。§10 的選做優化延後到 P8 之後評估。
 
 每個階段完成且使用者確認後，由 Claude 開啟 PR（`feature/*` → `dev`），使用者自行在 GitHub 上 merge；大階段則另開 `dev` → `main` 的 PR。
 
