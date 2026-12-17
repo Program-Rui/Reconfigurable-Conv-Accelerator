@@ -310,10 +310,33 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
   - ADFP 單埠 SRAM 腳位（使用者提供的範例 `TS1N16ADFPCLLLVTA512X45M4SWSHOD`）：`SLP, DSLP, SD, PUDELAY, CLK, CEB, WEB, A, D, BWEB, RTSEL, WTSEL, Q`。
   - wrapper 的接法（P3 已實作）：`SLP / DSLP / SD` 接 0（不使用省電模式）、`BWEB` 接 0（整個 word 寫入）、`RTSEL / WTSEL` 以參數給定（預設 `2'b01`，**待 datasheet 確認建議值**）、`PUDELAY` 不接。
   - 模擬用的 `01_rtl/sim_model/sram_sp_model.v` 與 macro 腳位相同，P5 換成真 macro 時只需改 module 名稱。
-  - **待使用者確認**：可用的 macro 組態（word 數 × bit 數）。若沒有 64 × 1024、64 × 1152 這兩種，wrapper 改成以多顆 macro 拼接（寬度方向並排、深度方向以高位址選擇）。
+  - 可用組態：ADFP 最大的單埠 macro 是 **512 × 45**（使用者確認，2026-12-17），沒有 64 × 1024、64 × 1152，因此改用多顆 macro 拼接（§9.1）。
+
+### 9.1 SRAM 拼接（multi-macro wrapper，待使用者同意）
+`sram_sp_wrapper` 改成通用的拼接 wrapper，對外介面（`ceb / web / addr / d / q`，讀取延遲 1 cycle）**完全不變**，feeder 與 testbench 都不用改。
+
+| 參數 | 意義 |
+|---|---|
+| `MACRO_WORDS = 512`、`MACRO_BITS = 45` | 單顆 macro 的組態 |
+| `COLS = ceil(WIDTH / MACRO_BITS)` | 寬度方向並排的顆數（高位多出的 bit 寫 0、讀出丟棄） |
+| `ROWS = ceil(DEPTH / MACRO_WORDS)` | 深度方向的 bank 數 |
+
+- **Bank 選擇**：`bank = addr[ADDR_WIDTH-1:9]`，`addr[8:0]` 接每顆 macro 的 `A`。只有被選到的 bank 拉低 `CEB`（其他 bank 不動作，省功耗）；`WEB`、`D` 共用。
+- **讀出**：`bank` 在讀取時暫存一級（`bank_q`），用來從各 bank 的 `Q` 選出結果。未讀取時 `bank_q` 不變，所以 `q` 和單顆 macro 一樣「保持上一次讀出的值」。
+- **時序**：只在 SRAM `Q` 之後多一個 2:1（ifmap）或 3:1（weight）mux；兩個 feeder 的 `Q` 之後本來就接暫存器（§4.6、§5.3），不影響「SRAM 輸出不直接進乘法器」的原則。
+
+| SRAM | 需求 | 拼接 | macro 數 | 使用率 |
+|---|---|---|---|---|
+| IFMAP | 64 × 1024 | 2 寬 × 2 深（bank = `cg[1]`） | 4 | 64 / 90 bit × 100% 深度 ≈ 71% |
+| WEIGHT | 64 × 1152 | 2 寬 × 3 深（第 3 個 bank 只用 128 word） | 6 | 64 / 90 × 1152 / 1536 ≈ 53% |
+
+- 模擬時每顆 macro 都是 `sram_sp_model #(45, 512, 9)`，所以 P3 的 feeder testbench 會同時驗證拼接邏輯。
+- **後續面積優化（使用者找到較小的 macro 後）**：寬度方向的第 2 顆只需要 19 bit（64 − 45），深度方向 WEIGHT 的第 3 個 bank 只需要 128 word；若有例如 512 × 20、128 × 45 這類 macro，可只替換這些位置，wrapper 介面不變。
+
+### 9.2 其他
 - 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
 - 位址路徑只有拼接、計數器、小型比較器 → critical path 預期為 PE 的乘加。
-- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；兩顆 SRAM 共 17 KB。
+- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；SRAM 需求 17 KB，以 512 × 45 拼接共 10 顆 macro（§9.1）。
 - SDC 初始時脈週期在合成階段掃描決定（P5）。
 
 ---
@@ -378,5 +401,5 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 ---
 
 ## 13. 待確認事項
-1. ADFP SRAM macro：腳位已確認（見 §9）；尚待確認可用的 word × bit 組態與 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
+1. ADFP SRAM macro：腳位已確認、最大組態 512 × 45（§9、§9.1）；尚待確認是否有較小的 macro 可用於面積優化，以及 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
 2. APR 工具（Innovus 或其他）與 ADFP 提供的 flow 範本（P7 前確認）。
