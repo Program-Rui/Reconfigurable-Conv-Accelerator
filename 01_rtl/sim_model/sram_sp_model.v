@@ -1,35 +1,52 @@
 `default_nettype none
 
 // Behavioral single-port SRAM (simulation only, never synthesized).
-// Active-low chip enable / write enable in the style of the TSMC macros:
-//   ceb = 0, web = 0 : mem[addr] <= d          (q holds its value)
-//   ceb = 0, web = 1 : q <= mem[addr]          (one cycle read latency)
-//   ceb = 1          : idle, q holds its value
-// Unwritten words read as X; an out-of-range read returns X.
+// Pin-compatible with the ADFP TSMC N16 single-port macros
+// (e.g. TS1N16ADFPCLLLVTA512X45M4SWSHOD), so sram_sp_wrapper only has to
+// change the module name when the real macro is used.
+//   SLP / DSLP / SD : light sleep / deep sleep / shut down (active high);
+//                     any of them blocks access and Q becomes X
+//   PUDELAY         : power-up delay chain output (modeled as SD)
+//   CEB = 0, WEB = 0: write D into word A, bits with BWEB = 0 only (Q holds)
+//   CEB = 0, WEB = 1: Q <= word A (one cycle read latency)
+//   CEB = 1         : idle, Q holds
+//   RTSEL / WTSEL   : read / write timing margin select (ignored here)
+// Unwritten words read as X; an out-of-range access returns X.
 module sram_sp_model #(
     parameter integer WIDTH      = 64,
     parameter integer DEPTH      = 1024,
     parameter integer ADDR_WIDTH = 10
 ) (
-    input  wire                  clk,
-    input  wire                  ceb,
-    input  wire                  web,
-    input  wire [ADDR_WIDTH-1:0] addr,
-    input  wire [WIDTH-1:0]      d,
-    output reg  [WIDTH-1:0]      q
+    input  wire                  SLP,
+    input  wire                  DSLP,
+    input  wire                  SD,
+    output wire                  PUDELAY,
+    input  wire                  CLK,
+    input  wire                  CEB,
+    input  wire                  WEB,
+    input  wire [ADDR_WIDTH-1:0] A,
+    input  wire [WIDTH-1:0]      D,
+    input  wire [WIDTH-1:0]      BWEB,
+    input  wire [1:0]            RTSEL,
+    input  wire [1:0]            WTSEL,
+    output reg  [WIDTH-1:0]      Q
 );
     reg [WIDTH-1:0] mem [0:DEPTH-1];
 
-    always @(posedge clk) begin
-        if (ceb === 1'b0) begin
-            if (web === 1'b0) begin
-                if (addr < DEPTH)
-                    mem[addr] <= d;
+    assign PUDELAY = SD;
+
+    always @(posedge CLK) begin
+        if ((SLP | DSLP | SD) !== 1'b0) begin
+            Q <= {WIDTH{1'bx}};
+        end else if (CEB === 1'b0) begin
+            if (WEB === 1'b0) begin
+                if (A < DEPTH)
+                    mem[A] <= (mem[A] & BWEB) | (D & ~BWEB);
             end else begin
-                q <= (addr < DEPTH) ? mem[addr] : {WIDTH{1'bx}};
+                Q <= (A < DEPTH) ? mem[A] : {WIDTH{1'bx}};
             end
-        end else if (ceb !== 1'b1) begin
-            q <= {WIDTH{1'bx}};
+        end else if (CEB !== 1'b1) begin
+            Q <= {WIDTH{1'bx}};
         end
     end
 endmodule

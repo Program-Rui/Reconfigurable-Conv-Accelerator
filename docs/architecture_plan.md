@@ -306,8 +306,11 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 
 ## 9. 合成 / APR 考量（ADFP TSMC 16nm）
 
-- **SRAM macro**：`sram_sp_wrapper` 以參數 `DEPTH`、`WIDTH` 選擇 macro。預期 ADFP 單埠 SRAM 的介面為 `CLK / CEB / WEB / A / D / BWEB / Q`（另有 `RTSEL`、`WTSEL` 等 timing 腳位，接固定值）。
-  - **待使用者確認**：memory compiler 可產生的 macro 名稱，以及 64 × 1024、64 × 1152 是否為合法組態（若 1152 不支援，改用 2048 深度或拆成兩顆 macro）。
+- **SRAM macro**：`sram_sp_wrapper` 以參數 `DEPTH`、`WIDTH` 選擇 macro。
+  - ADFP 單埠 SRAM 腳位（使用者提供的範例 `TS1N16ADFPCLLLVTA512X45M4SWSHOD`）：`SLP, DSLP, SD, PUDELAY, CLK, CEB, WEB, A, D, BWEB, RTSEL, WTSEL, Q`。
+  - wrapper 的接法（P3 已實作）：`SLP / DSLP / SD` 接 0（不使用省電模式）、`BWEB` 接 0（整個 word 寫入）、`RTSEL / WTSEL` 以參數給定（預設 `2'b01`，**待 datasheet 確認建議值**）、`PUDELAY` 不接。
+  - 模擬用的 `01_rtl/sim_model/sram_sp_model.v` 與 macro 腳位相同，P5 換成真 macro 時只需改 module 名稱。
+  - **待使用者確認**：可用的 macro 組態（word 數 × bit 數）。若沒有 64 × 1024、64 × 1152 這兩種，wrapper 改成以多顆 macro 拼接（寬度方向並排、深度方向以高位址選擇）。
 - 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
 - 位址路徑只有拼接、計數器、小型比較器 → critical path 預期為 PE 的乘加。
 - 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；兩顆 SRAM 共 17 KB。
@@ -375,5 +378,5 @@ IDLE --start--> FEED --(RED feed cycles issued)--> FLUSH --(pipeline empty)--> D
 ---
 
 ## 13. 待確認事項
-1. ADFP SRAM macro 名稱、腳位，以及 64×1024、64×1152 組態是否可由 memory compiler 產生（P5 前確認即可）。
+1. ADFP SRAM macro：腳位已確認（見 §9）；尚待確認可用的 word × bit 組態與 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
 2. APR 工具（Innovus 或其他）與 ADFP 提供的 flow 範本（P7 前確認）。
