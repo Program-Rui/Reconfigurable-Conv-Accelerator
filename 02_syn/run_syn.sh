@@ -66,13 +66,22 @@ tns=$(awk '/Total Negative Slack/ {print $NF; exit}' "$RPT/qor.rpt")
 n_err=$(grep -c "^Error" "$LOG")
 n_latch=$(grep -c "| *Latch *|" "$LOG")
 n_unres=$(grep -c "Unable to resolve reference" "$LOG")
-n_viol=$(grep -c "VIOLATED" "$RPT/violators.rpt")
+# Violations per constraint group of report_constraint -all_violators.
+# max_area is always "violated" (set_max_area 0 asks for the smallest area),
+# so it is listed but not counted as an issue.
+viol=$(awk '/VIOLATED/ {n[s]++; next}
+            /^ +(max|min)_/ {s=$1}
+            END {for (k in n) printf "%s %d, ", k, n[k]}' "$RPT/violators.rpt")
+n_viol=$(awk '/VIOLATED/ && s != "max_area" {n++; next}
+              /^ +(max|min)_/ {s=$1}
+              END {print n + 0}' "$RPT/violators.rpt")
 n_m512=$(grep -c "^ *TS1N16ADFPCLLLVTA512X45M4SWSHOD " "$OUT/conv_acc_top_syn.v")
 n_m128=$(grep -c "^ *TS1N16ADFPCLLLVTA128X64M4SWSHOD " "$OUT/conv_acc_top_syn.v")
 echo "SYN core : period $PERIOD ns"
 echo "  area   : total $area_total, macros $area_macro (512x45 x$n_m512, 128x64 x$n_m128)"
 echo "  timing : worst setup slack $slack, TNS $tns"
-echo "  checks : errors $n_err, latches $n_latch, unresolved $n_unres, violated constraints $n_viol"
+echo "  checks : errors $n_err, latches $n_latch, unresolved $n_unres, violations (without max_area) $n_viol"
+echo "  groups : ${viol:-none}"
 if [ "$n_err" -eq 0 ] && [ "$n_latch" -eq 0 ] && [ "$n_unres" -eq 0 ] && [ "$n_viol" -eq 0 ]; then
     echo "SYN CLEAN (period $PERIOD ns)"
 else
