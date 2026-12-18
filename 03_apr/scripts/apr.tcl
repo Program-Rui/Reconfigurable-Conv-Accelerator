@@ -46,7 +46,9 @@ setDesignMode -process 16
 proc cell_w {name} { return [dbGet [dbGet -p head.libCells.name $name].size_x] }
 proc cell_h {name} { return [dbGet [dbGet -p head.libCells.name $name].size_y] }
 # instance pointers whose cell name matches a glob pattern
-proc insts_of {pattern} { return [dbGet -e -p top.insts.cell.name $pattern] }
+# dbGet -p returns the object owning the matched attribute (here the cell);
+# -p2 goes one level further up, to the instance.
+proc insts_of {pattern} { return [dbGet -e -p2 top.insts.cell.name $pattern] }
 
 # ------------------------------------------------------------------ die size
 # Pad-limited (docs/apr_plan.md 2.1): 16 pads per side between two corners,
@@ -69,7 +71,7 @@ floorPlan -d $die $die $marg $marg $marg $marg
 unset -nocomplain pad_of pad_side
 array set pad_of {}
 foreach i [insts_of PDCDG_*] {
-    set t [dbGet -e -p $i.instTerms.cellTerm.name PAD]
+    set t [dbGet -e -p2 $i.instTerms.cellTerm.name PAD]
     if {$t ne ""} { set pad_of([dbGet $t.net.name]) [dbGet $i.name] }
 }
 proc bus {name lo hi} {
