@@ -1,5 +1,7 @@
 # 晶片層級（IO 介面與 pad）規劃
 
+**狀態：使用者已接受（2026-12-18）。**
+
 本文件規劃從「core」到「可 APR 的整顆晶片」的部分：三級架構、窄化的 IO 協定、core 輸出改為串流（方案 A）、合成 / GLS / APR 的流程，以及實作階段。core 本身的架構見 `docs/architecture_plan.md`。
 
 ---
@@ -200,7 +202,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 
 | 階段 | 分支 | 內容 | 完成條件 |
 |---|---|---|---|
-| P5 | `feature/synthesis`（已建立） | SRAM 拼接（已完成）；core 的 DC 腳本與 SDC；合成 ①、GLS ① 流程（以目前的 core 建立 baseline） | 報告經使用者確認、GLS ① PASS |
+| P5 | `feature/synthesis` | SRAM 拼接；core 的 DC 腳本與 SDC；合成 ①、GLS ① 流程（以目前的 core 建立 baseline） | **已完成**（PR #9）：1.0 ns `SYN CLEAN`、52,452.8 µm²、GLS ① 22/22（`architecture_plan.md` §9.3.1） |
 | P6 | `feature/output-stream` | 方案 A：`conv_ctrl` 節奏化 drain、core 改名與介面變更、core testbench 更新；重跑合成 ① / GLS ① | VCS 與 GLS ① PASS |
 | P7 | `feature/chip-io` | `conv_acc_io`、`chip_top`（pad）、chip testbench；合成 ②、GLS ② | RTL 與 GLS ② PASS |
 | P8 | `feature/apr` | 整顆晶片 APR、DRC / LVS、GLS ③ | 完成後 **`dev` 合併進 `main`** |

@@ -414,7 +414,7 @@ IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> F
 | P2 | `feature/pe-array` | `pe`、`pe_array`、unit TB；HW2 遺留檔移至 `01_rtl/legacy/` | VCS 截圖 PASS |
 | P3 | `feature/sram-feeders` | SRAM wrapper + model、`ifmap_feeder`、`weight_feeder`、unit TB；`run_rtl.sh` 納入 `sim_model/` | VCS 截圖 PASS |
 | P4 | `feature/controller-top` | `conv_ctrl`、`conv_acc_top`、top TB 全 test matrix | 全部 PASS → **`dev` 合併進 `main`**（功能 RTL 大階段） |
-| P5 | `feature/synthesis` | SRAM macro 拼接、core 的 DC 腳本與 SDC、合成 ① / GLS ① | 使用者確認報告、GLS ① PASS |
+| P5 | `feature/synthesis` | SRAM macro 拼接、core 的 DC 腳本與 SDC、合成 ① / GLS ① | 已完成（§9.3.1） |
 | P6 | `feature/output-stream` | 方案 A 輸出串流（core 變更） | 見 `docs/chip_io_plan.md` §8 |
 | P7 | `feature/chip-io` | IO 介面、pad、合成 ② / GLS ② | 見 `docs/chip_io_plan.md` §8 |
 | P8 | `feature/apr` | 整顆晶片 APR、GLS ③ | 完成後 **`dev` 合併進 `main`** |
