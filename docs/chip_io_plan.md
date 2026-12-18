@@ -243,7 +243,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 | P5 | `feature/synthesis` | SRAM 拼接；core 的 DC 腳本與 SDC；合成 ①、GLS ① 流程（以目前的 core 建立 baseline） | **已完成**（PR #9）：1.0 ns `SYN CLEAN`、52,452.8 µm²、GLS ① 22/22（`architecture_plan.md` §9.3.1） |
 | P6 | `feature/output-stream` | 方案 A：`conv_ctrl` 節奏化 drain、core 改名與介面變更、core testbench 更新；重跑合成 ① / GLS ① | **已完成**：RTL `tb_conv_acc_core` 22/22、合成 ① 1.0 ns `SYN CLEAN`、GLS ① 22/22（使用者回報，2026-12-18） |
 | P7 | `feature/chip-io` | `conv_acc_io`、`chip_top`（pad）、chip testbench；合成 ②、GLS ② | **已完成**：RTL `tb_chip_top` 22/22、合成 ② 1.0 ns `SYN CLEAN`（173,716.6 µm²，含 64 顆 pad；SRAM + pad 等 macro 68,384.4 µm²）、GLS ② 22/22（使用者回報，2026-12-18） |
-| P8 | `feature/apr` | 整顆晶片 APR、DRC / LVS、GLS ③ | 完成後 **`dev` 合併進 `main`** |
+| P8 | `feature/apr-*`（細分見 `apr_plan.md` §8） | 整顆晶片 APR（Innovus）、內建檢查取代 DRC / LVS、GLS ③ | 完成後 **`dev` 合併進 `main`**；規劃見 `docs/apr_plan.md` |
 
 - 原本的選做優化（DW 專用資料流、tile overlap）延後到 P8 之後再評估；tile overlap 在方案 A 下效益很小。
 
@@ -253,4 +253,4 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 1. ~~pad 總數上限~~：沒有上限（已確認）。
 2. ~~stdcell 的 `.db`~~：`N16ADFP_StdCelltt0p8v25c.db`（已確認；路徑由合成腳本自動搜尋）。
 3. ~~stdio 的 pad cell 名稱與腳位~~：見 §5.1（已確認）。LEF 尺寸與 `.db`（§5.2、§6）也已確認。仍待確認：stdio Verilog 模型的檔名（GLS ②）、電源 pad 數量規則（P8）。
-4. APR 工具與 ADFP 的 flow 範本（P8 需要）。
+4. ~~APR 工具~~：Innovus；工作站無法跑 DRC / LVS（使用者確認）。其餘見 `docs/apr_plan.md` §9。
