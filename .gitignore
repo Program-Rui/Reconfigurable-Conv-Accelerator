@@ -17,3 +17,8 @@ __pycache__/
 
 # Generated test vectors (run 00_sim/gen_golden.sh)
 00_sim/golden_data/
+
+# Synthesis / gate-level simulation outputs (02_syn, generated on the workstation)
+02_syn/core/
+02_syn/gls/
+02_syn/*.log

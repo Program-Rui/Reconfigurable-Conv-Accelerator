@@ -349,15 +349,62 @@ IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> F
 | WEIGHT | 64 × 1152 | B：128 × 64 | 1 寬 × 9 深 | 9 | 100% | 9:1 |
 
 - 128 × 32 只有 two-port 版本，不列入候選（wrapper 的拼接邏輯仍以 128 × 32 尺寸在 testbench 測試 2 寬 × 9 深的情況）。
-- **選擇依據是實際 macro 面積**：A 的 bit 數較多但顆數少；B 沒有浪費但顆數多、每顆的周邊電路（decoder、sense amp）比例較高。要等使用者提供三種 macro 的面積（datasheet 或 LEF 的寬 × 高）後於 P5 決定；在那之前預設方案 A。
-- 若面積顯示混用較好（例如 WEIGHT 用 4 顆 512 × 45 放前 1024 word，再用 1 顆 128 × 64 放最後 128 word，共 5 顆），wrapper 再擴充成非均勻 bank；對外介面不變。
 - 模擬時每顆 macro 都是 pin 相容的 `sram_sp_model`，P3 的 feeder testbench 以方案 A 同時驗證拼接；`tb_sram_sp_wrapper` 另外測所有拼法。
+
+#### 9.1.1 面積與最終選擇（P5，使用者同意，2026-12-17）
+LEF 尺寸（使用者查詢）：
+
+| macro | 尺寸 (µm) | 面積 (µm²) | bit / µm² |
+|---|---|---|---|
+| `TS1N16ADFPCLLLVTA512X45M4SWSHOD` | 43.025 × 105.552 | 4541.4 | 5.07 |
+| `TS1N16ADFPCLLLVTA128X64M4SWSHOD` | 25.745 × 143.856 | 3703.6 | 2.21 |
+
+| SRAM | 方案 | macro 數 | 面積 (µm²) |
+|---|---|---|---|
+| IFMAP | A：4 × 512 × 45 | 4 | **18,166**（採用） |
+| IFMAP | B：8 × 128 × 64 | 8 | 29,629 |
+| WEIGHT | A：6 × 512 × 45 | 6 | 27,248 |
+| WEIGHT | B：9 × 128 × 64 | 9 | 33,332 |
+| WEIGHT | C：4 × 512 × 45（word 0..1023）+ 1 × 128 × 64（word 1024..1151） | 5 | **21,869**（採用） |
+
+- 合計 9 顆 macro、約 **40,035 µm²**（全用 512 × 45 為 45,414 µm²，省約 12%；全用 128 × 64 為 62,961 µm²）。
+- 512 × 45 每單位面積的容量是 128 × 64 的兩倍多，所以主體用 512 × 45；只有 WEIGHT 最後 128 word 用 128 × 64，避免為了 128 word 再放一對 512 × 45。
+- 實作：`sram_sp_wrapper` 多一組「尾端 bank」參數（`TAIL_WORDS / TAIL_BITS / TAIL_ADDR_WIDTH`）。主體為 `(DEPTH − TAIL_WORDS) / MACRO_WORDS` 個 bank，尾端 bank 是 bank 編號 `MAIN_ROWS`，只在位址落在 `[DEPTH − TAIL_WORDS, DEPTH)` 時啟動；讀出 mux 仍是 3:1。單顆 macro 的實例化（行為模型或 ADFP macro）集中在 `sram_sp_macro`。
 
 ### 9.2 其他
 - 單一時脈、無 latch、無 clock gating（初版）；SRAM 為 hard macro，在 DC 中以 `.db` 黑盒處理。
 - 位址路徑只有拼接、計數器、小型比較器 → critical path 預期為 PE 的乘加。
-- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；SRAM 需求 17 KB，以 macro 拼接實作（§9.1，方案 A 共 10 顆 512 × 45）。
+- 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；SRAM 需求 17 KB，以 macro 拼接實作（§9.1.1，共 9 顆）。
 - SDC 初始時脈週期在合成階段掃描決定（P5）。
+
+### 9.3 合成與 GLS 流程（P5，core = `conv_acc_top`）
+| 腳本 | 工作 | 產出 |
+|---|---|---|
+| `02_syn/run_syn.sh [period_ns]` | 自動在 `ADFP_IP` 下找 `N16ADFP_StdCelltt0p8v25c.db`、`N16ADFP_SRAM_tt0p8v0p8v25c_100a.db`，以 `dc_shell` 執行 `scripts/syn_core.tcl` | `02_syn/core/`：netlist、SDF、SDC、DDC、`reports/`、`syn.log`；最後印出摘要 |
+| `02_syn/run_gls.sh [period_ns] [plusargs]` | 找 stdcell 與兩顆 TS1N 的 Verilog 模型，用 VCS 模擬 netlist + SDF，testbench 沿用 `tb_conv_acc_top.sv` | testbench 的逐 case 結果與 banner |
+
+- RTL 以 `` `define ADFP_SRAM `` 讀入，所以 `sram_sp_macro` 直接 instance TS1N macro，DC 從 SRAM `.db` 取得時序（hard macro，不合成）。
+- `compile_ultra` + `set_max_area 0`：在滿足時脈的前提下壓面積。
+- SDC（`scripts/core.sdc`）：
+  - 時脈週期由參數決定（預設 1.0 ns），setup uncertainty 5%，hold uncertainty 0.02 ns；clock / reset 為 ideal network（APR 再建樹），reset 設 false path。
+  - `set_fix_hold`：SRAM macro 的 A / D / CEB / WEB 需要約 0.09 ns 的 hold，比暫存器的 clock-to-Q 長；第一次合成（1.0 ns）有 88 個 macro 輸入端點 hold 違規（−0.05 ns），所以讓 DC 在這些路徑補 delay cell，GLS ① 才不會在 SRAM 模型觸發時序檢查。違規路徑起點為 `ifmap_feeder` 的 `sram_addr` 暫存器。只設 `set_fix_hold` 時 `compile_ultra` 沒有修（面積完全不變），所以在 `compile_ultra` 之後再跑一次 `compile -incremental_mapping -only_hold_time`。APR 在 CTS 之後會再修一次 hold。
+  - 資料輸入 / 輸出各給半個週期：testbench 在負緣驅動、在負緣取樣；到晶片層級時 core 的每個埠都接 `conv_acc_io` 的暫存器（`docs/chip_io_plan.md`）。
+- 摘要列出：總面積、macro 面積與顆數、最差 setup slack、TNS、error / latch / 無法解析的 reference / 違反約束的數量（依類別列出；`max_area`、`max_leakage_power` 是最佳化目標，永遠顯示為違反，不算問題）；全部為 0 時印 `SYN CLEAN`。
+- 第一次合成（1.0 ns，未修 hold）：總面積 52,318.6 µm²，macro 40,034.6 µm²（與 LEF 計算一致），邏輯約 12,284 µm²；setup slack 0.00（MET）。
+- 時脈週期：使用者決定採用 **1.0 ns（1 GHz）**，不再往下探索（2026-12-18）。
+- testbench 以 `` `TB_CLK_PERIOD ``（預設 10 ns）設定時脈，GLS 時由 `run_gls.sh` 帶入合成週期。
+
+#### 9.3.1 P5 結果（1.0 ns，tt0p8v25c）
+| 項目 | 結果 |
+|---|---|
+| 總面積 | **52,452.8 µm²** |
+| SRAM macro | 40,034.6 µm²（8 × 512×45 + 1 × 128×64，與 LEF 計算一致） |
+| 邏輯 | 約 12,418 µm²（其中 hold 修補約 134 µm²） |
+| setup / hold | worst slack 0.00（MET）/ 0.00（MET），TNS 0 |
+| 檢查 | error 0、latch 0、無法解析的 reference 0、違反約束 0（`SYN CLEAN`） |
+| GLS ①（netlist + DC SDF，1.0 ns） | `ALL 22 TESTS PASSED`，cycle 數與 RTL 相同 |
+
+- 模型檔：stdcell `N16ADFP_StdCell.v`（不是 `_pwr` 版本）；SRAM 全部 macro 在同一個 `N16ADFP_SRAM_100a.v`。
 
 ---
 
@@ -421,5 +468,5 @@ IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> F
 ---
 
 ## 13. 待確認事項
-1. ADFP SRAM macro：腳位與可用組態已確認（§9、§9.1）；型號已確認；尚待確認 512 × 45 與 128 × 64 兩種單埠 macro 的面積（決定方案 A / B），以及 `RTSEL / WTSEL` 建議值（P5 前確認即可）。
+1. ADFP SRAM macro：腳位與可用組態已確認（§9、§9.1）；型號、面積與拼法已確認（§9.1.1）；`RTSEL / WTSEL` 建議值未找到，暫用 `2'b01`，P5 以 ADFP 的 Verilog 模型模擬確認。
 2. APR 工具（Innovus 或其他）與 ADFP 提供的 flow 範本（P7 前確認）。

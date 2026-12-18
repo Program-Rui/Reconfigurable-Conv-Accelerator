@@ -1,30 +1,24 @@
 `default_nettype none
 
-// Single-port SRAM wrapper built from several identical SRAM macros.
+// Single-port SRAM wrapper built from several SRAM macros
+// (docs/architecture_plan.md sections 9.1 and 9.1.1).
 // Every SRAM in the design is instantiated through this module; the rest of
 // the design only sees ceb / web / addr / d / q (active-low enables, one
 // cycle read latency, q holds the last read word), whatever the tiling.
 //
-// Tiling (docs/architecture_plan.md section 9.1):
-//   COLS = ceil(WIDTH / MACRO_BITS)  macros side by side; the unused top bits
-//                                    are written as 0 and dropped on read
-//   ROWS = ceil(DEPTH / MACRO_WORDS) banks selected by the upper address bits;
-//                                    only the addressed bank is enabled
-//   q    = Q of the bank read last (bank number registered on every read)
-//
-// Macro pins follow the ADFP TSMC N16 single-port macros
-// (SLP, DSLP, SD, PUDELAY, CLK, CEB, WEB, A, D, BWEB, RTSEL, WTSEL, Q):
-//   SLP / DSLP / SD tied 0 (no power management), BWEB tied 0 (whole-word
-//   writes), RTSEL / WTSEL from parameters (confirm with the datasheet),
-//   PUDELAY unconnected.
-// Macro selection:
-//   default          : pin-compatible behavioral model in 01_rtl/sim_model/
-//   `define ADFP_SRAM : the ADFP single-port (TS1N) macro of that size,
-//                       512x45 -> TS1N16ADFPCLLLVTA512X45M4SWSHOD
-//                       128x64 -> TS1N16ADFPCLLLVTA128X64M4SWSHOD
-//                       any other size instantiates a module that does not
-//                       exist, so elaboration stops instead of silently
-//                       building something else.
+// Tiling:
+//   main banks : MAIN_ROWS banks of COLS macros of MACRO_WORDS x MACRO_BITS,
+//                side by side; unused top bits are written as 0 and dropped
+//   tail bank  : optional (TAIL_WORDS > 0) bank number MAIN_ROWS made of
+//                TAIL_COLS macros of TAIL_WORDS x TAIL_BITS, holding words
+//                DEPTH-TAIL_WORDS .. DEPTH-1; requires
+//                DEPTH - TAIL_WORDS = MAIN_ROWS * MACRO_WORDS and
+//                TAIL_WORDS <= MACRO_WORDS
+//   bank       : addr[ADDR_WIDTH-1:MACRO_ADDR_WIDTH]; only the addressed bank
+//                is enabled, out-of-range addresses enable nothing
+//   q          : Q of the bank read last (bank number registered on reads)
+// Each macro is an sram_sp_macro (behavioral model, or the ADFP macro when
+// ADFP_SRAM is defined).
 module sram_sp_wrapper #(
     parameter integer WIDTH            = 64,
     parameter integer DEPTH            = 1024,
@@ -32,6 +26,9 @@ module sram_sp_wrapper #(
     parameter integer MACRO_WORDS      = 512,
     parameter integer MACRO_BITS       = 45,
     parameter integer MACRO_ADDR_WIDTH = 9,
+    parameter integer TAIL_WORDS       = 0,
+    parameter integer TAIL_BITS        = 64,
+    parameter integer TAIL_ADDR_WIDTH  = 7,
     parameter [1:0]   RTSEL_VAL        = 2'b01,
     parameter [1:0]   WTSEL_VAL        = 2'b01
 ) (
@@ -42,45 +39,40 @@ module sram_sp_wrapper #(
     input  wire [WIDTH-1:0]      d,
     output wire [WIDTH-1:0]      q
 );
+    localparam integer HAS_TAIL  = (TAIL_WORDS > 0) ? 1 : 0;
+    localparam integer MAIN_ROWS = HAS_TAIL ? (DEPTH - TAIL_WORDS) / MACRO_WORDS
+                                            : (DEPTH + MACRO_WORDS - 1) / MACRO_WORDS;
+    localparam integer ROWS      = MAIN_ROWS + HAS_TAIL;
     localparam integer COLS      = (WIDTH + MACRO_BITS - 1) / MACRO_BITS;
-    localparam integer ROWS      = (DEPTH + MACRO_WORDS - 1) / MACRO_WORDS;
-    localparam integer ROW_WIDTH = COLS * MACRO_BITS;
+    localparam integer TAIL_COLS = (WIDTH + TAIL_BITS - 1) / TAIL_BITS;
     localparam integer BANK_BITS = ADDR_WIDTH - MACRO_ADDR_WIDTH;
 
-    wire [ROW_WIDTH-1:0]        d_pad;   // zero-extended write data
-    wire [ROWS*ROW_WIDTH-1:0]   q_all;   // Q of every bank, bank i at [i*ROW_WIDTH +: ROW_WIDTH]
-    wire [ROWS-1:0]             bank_ceb;
-    wire [MACRO_ADDR_WIDTH-1:0] a_low = addr[MACRO_ADDR_WIDTH-1:0];
-
-    assign d_pad = d;
-
-    // Pin connections shared by every macro flavour (inside the ROW / COL loops).
-`define SRAM_SP_PINS \
-        .SLP    (1'b0), \
-        .DSLP   (1'b0), \
-        .SD     (1'b0), \
-        .PUDELAY(pudelay_unused), \
-        .CLK    (clk), \
-        .CEB    (bank_ceb[i]), \
-        .WEB    (web), \
-        .A      (a_low), \
-        .D      (d_pad[j*MACRO_BITS +: MACRO_BITS]), \
-        .BWEB   ({MACRO_BITS{1'b0}}), \
-        .RTSEL  (RTSEL_VAL), \
-        .WTSEL  (WTSEL_VAL), \
-        .Q      (q_m)
+    wire [ROWS*WIDTH-1:0] q_rows;     // bank i at [i*WIDTH +: WIDTH]
+    wire [ROWS-1:0]       bank_ceb;
 
     genvar i, j;
     generate
+        // ------------------------------------------------------------ bank select
         if (BANK_BITS == 0) begin : ONE_BANK
             assign bank_ceb = ceb;
-            assign q        = q_all[WIDTH-1:0];
+            assign q        = q_rows[WIDTH-1:0];
         end else begin : BANKS
             wire [BANK_BITS-1:0] bank = addr[ADDR_WIDTH-1:MACRO_ADDR_WIDTH];
             reg  [BANK_BITS-1:0] bank_q;
 
-            for (i = 0; i < ROWS; i = i + 1) begin : SEL
+            for (i = 0; i < MAIN_ROWS; i = i + 1) begin : SEL
                 assign bank_ceb[i] = ceb | (bank != i);
+            end
+
+            if (HAS_TAIL) begin : TAIL_SEL
+                wire tail_hit;
+                if (TAIL_ADDR_WIDTH < MACRO_ADDR_WIDTH) begin : PART
+                    assign tail_hit = (bank == MAIN_ROWS) &&
+                                      (addr[MACRO_ADDR_WIDTH-1:TAIL_ADDR_WIDTH] == 0);
+                end else begin : FULL
+                    assign tail_hit = (bank == MAIN_ROWS);
+                end
+                assign bank_ceb[MAIN_ROWS] = ceb | ~tail_hit;
             end
 
             // Updated on reads only, so q holds like a single macro.
@@ -89,36 +81,59 @@ module sram_sp_wrapper #(
                     bank_q <= bank;
             end
 
-            assign q = q_all[bank_q*ROW_WIDTH +: WIDTH];
+            assign q = q_rows[bank_q*WIDTH +: WIDTH];
         end
 
-        for (i = 0; i < ROWS; i = i + 1) begin : ROW
+        // ------------------------------------------------------------ main banks
+        for (i = 0; i < MAIN_ROWS; i = i + 1) begin : ROW
+            wire [COLS*MACRO_BITS-1:0] d_pad = d;
+            wire [COLS*MACRO_BITS-1:0] q_pad;
+
             for (j = 0; j < COLS; j = j + 1) begin : COL
-                wire                  pudelay_unused;
-                wire [MACRO_BITS-1:0] q_m;
-
-`ifdef ADFP_SRAM
-                if (MACRO_WORDS == 512 && MACRO_BITS == 45) begin : M512X45
-                    TS1N16ADFPCLLLVTA512X45M4SWSHOD u_mem (`SRAM_SP_PINS);
-                end else if (MACRO_WORDS == 128 && MACRO_BITS == 64) begin : M128X64
-                    TS1N16ADFPCLLLVTA128X64M4SWSHOD u_mem (`SRAM_SP_PINS);
-                end else begin : NO_MACRO
-                    adfp_sram_size_not_available u_mem ();
-                end
-`else
-                sram_sp_model #(
-                    .WIDTH     (MACRO_BITS),
-                    .DEPTH     (MACRO_WORDS),
-                    .ADDR_WIDTH(MACRO_ADDR_WIDTH)
-                ) u_mem (`SRAM_SP_PINS);
-`endif
-
-                assign q_all[i*ROW_WIDTH + j*MACRO_BITS +: MACRO_BITS] = q_m;
+                sram_sp_macro #(
+                    .WORDS     (MACRO_WORDS),
+                    .BITS      (MACRO_BITS),
+                    .ADDR_WIDTH(MACRO_ADDR_WIDTH),
+                    .RTSEL_VAL (RTSEL_VAL),
+                    .WTSEL_VAL (WTSEL_VAL)
+                ) u_macro (
+                    .clk (clk),
+                    .ceb (bank_ceb[i]),
+                    .web (web),
+                    .addr(addr[MACRO_ADDR_WIDTH-1:0]),
+                    .d   (d_pad[j*MACRO_BITS +: MACRO_BITS]),
+                    .q   (q_pad[j*MACRO_BITS +: MACRO_BITS])
+                );
             end
+
+            assign q_rows[i*WIDTH +: WIDTH] = q_pad[WIDTH-1:0];
+        end
+
+        // ------------------------------------------------------------ tail bank
+        if (HAS_TAIL) begin : TAIL
+            wire [TAIL_COLS*TAIL_BITS-1:0] d_pad = d;
+            wire [TAIL_COLS*TAIL_BITS-1:0] q_pad;
+
+            for (j = 0; j < TAIL_COLS; j = j + 1) begin : COL
+                sram_sp_macro #(
+                    .WORDS     (TAIL_WORDS),
+                    .BITS      (TAIL_BITS),
+                    .ADDR_WIDTH(TAIL_ADDR_WIDTH),
+                    .RTSEL_VAL (RTSEL_VAL),
+                    .WTSEL_VAL (WTSEL_VAL)
+                ) u_macro (
+                    .clk (clk),
+                    .ceb (bank_ceb[MAIN_ROWS]),
+                    .web (web),
+                    .addr(addr[TAIL_ADDR_WIDTH-1:0]),
+                    .d   (d_pad[j*TAIL_BITS +: TAIL_BITS]),
+                    .q   (q_pad[j*TAIL_BITS +: TAIL_BITS])
+                );
+            end
+
+            assign q_rows[MAIN_ROWS*WIDTH +: WIDTH] = q_pad[WIDTH-1:0];
         end
     endgenerate
-
-`undef SRAM_SP_PINS
 endmodule
 
 `default_nettype wire

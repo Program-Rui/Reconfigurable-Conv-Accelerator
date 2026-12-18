@@ -15,6 +15,9 @@ module wrap_case #(
     parameter integer MACRO_WORDS      = 512,
     parameter integer MACRO_BITS       = 45,
     parameter integer MACRO_ADDR_WIDTH = 9,
+    parameter integer TAIL_WORDS       = 0,
+    parameter integer TAIL_BITS        = 64,
+    parameter integer TAIL_ADDR_WIDTH  = 7,
     parameter integer OPS              = 4000,
     parameter integer SEED             = 1
 ) (
@@ -31,7 +34,8 @@ module wrap_case #(
     sram_sp_wrapper #(
         .WIDTH(WIDTH), .DEPTH(DEPTH), .ADDR_WIDTH(ADDR_WIDTH),
         .MACRO_WORDS(MACRO_WORDS), .MACRO_BITS(MACRO_BITS),
-        .MACRO_ADDR_WIDTH(MACRO_ADDR_WIDTH)
+        .MACRO_ADDR_WIDTH(MACRO_ADDR_WIDTH),
+        .TAIL_WORDS(TAIL_WORDS), .TAIL_BITS(TAIL_BITS), .TAIL_ADDR_WIDTH(TAIL_ADDR_WIDTH)
     ) dut (
         .clk(clk), .ceb(ceb), .web(web), .addr(addr), .d(d), .q(q)
     );
@@ -97,8 +101,9 @@ module wrap_case #(
 
         pass = (mismatches == 0);
         if (pass)
-            $display("PASS %s : %0dx%0d as %0dx%0d macros, reads=%0d writes=%0d mismatches=0 cycles=%0d",
-                     NAME, DEPTH, WIDTH, MACRO_WORDS, MACRO_BITS, reads, writes, cycles);
+            $display("PASS %s : %0dx%0d as %0dx%0d macros (+tail %0dx%0d), reads=%0d writes=%0d mismatches=0 cycles=%0d",
+                     NAME, DEPTH, WIDTH, MACRO_WORDS, MACRO_BITS, TAIL_WORDS, TAIL_BITS,
+                     reads, writes, cycles);
         else begin
             $display("FAIL %s : %0dx%0d as %0dx%0d macros, mismatches=%0d cycles=%0d",
                      NAME, DEPTH, WIDTH, MACRO_WORDS, MACRO_BITS, mismatches, cycles);
@@ -110,7 +115,7 @@ module wrap_case #(
 endmodule
 
 module tb_sram_sp_wrapper;
-    localparam integer NUM_CASES = 6;
+    localparam integer NUM_CASES = 7;
 
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -118,7 +123,8 @@ module tb_sram_sp_wrapper;
     wire [NUM_CASES-1:0] done, pass;
 
     // IFMAP 64 x 1024 and WEIGHT 64 x 1152 with the 512x45 and 128x64 single-port
-    // macros; 128x32 exercises a 2-wide x 9-deep tiling; plus a single-bank case.
+    // macros; 128x32 exercises a 2-wide x 9-deep tiling; a single-bank case; and
+    // the chosen WEIGHT tiling: 512x45 main banks plus one 128x64 tail bank.
     wrap_case #(.NAME("ifmap_512x45"),  .DEPTH(1024), .ADDR_WIDTH(10), .MACRO_WORDS(512), .MACRO_BITS(45), .MACRO_ADDR_WIDTH(9), .SEED(1))
         c0 (.clk(clk), .start(1'b1),    .done(done[0]), .pass(pass[0]));
     wrap_case #(.NAME("weight_512x45"), .DEPTH(1152), .ADDR_WIDTH(11), .MACRO_WORDS(512), .MACRO_BITS(45), .MACRO_ADDR_WIDTH(9), .SEED(2))
@@ -131,6 +137,9 @@ module tb_sram_sp_wrapper;
         c4 (.clk(clk), .start(done[3]), .done(done[4]), .pass(pass[4]));
     wrap_case #(.NAME("one_bank_128x64"), .DEPTH(128), .ADDR_WIDTH(7), .MACRO_WORDS(128), .MACRO_BITS(64), .MACRO_ADDR_WIDTH(7), .SEED(6))
         c5 (.clk(clk), .start(done[4]), .done(done[5]), .pass(pass[5]));
+    wrap_case #(.NAME("weight_512x45_tail_128x64"), .DEPTH(1152), .ADDR_WIDTH(11), .MACRO_WORDS(512), .MACRO_BITS(45), .MACRO_ADDR_WIDTH(9),
+                .TAIL_WORDS(128), .TAIL_BITS(64), .TAIL_ADDR_WIDTH(7), .SEED(7))
+        c6 (.clk(clk), .start(done[5]), .done(done[6]), .pass(pass[6]));
 
     integer i, fails;
     initial begin

@@ -117,10 +117,14 @@ module conv_acc_top (
     );
 
     // The host owns the port while idle, the feeder while busy.
+    // 64 x 1024 = 2 x 2 macros of 512 x 45 (docs/architecture_plan.md 9.1.1).
     sram_sp_wrapper #(
-        .WIDTH     (64),
-        .DEPTH     (1024),
-        .ADDR_WIDTH(10)
+        .WIDTH           (64),
+        .DEPTH           (1024),
+        .ADDR_WIDTH      (10),
+        .MACRO_WORDS     (512),
+        .MACRO_BITS      (45),
+        .MACRO_ADDR_WIDTH(9)
     ) u_ifmap_sram (
         .clk (clk),
         .ceb (busy ? ifm_feed_ceb  : ~host_ifmap_we),
@@ -149,10 +153,18 @@ module conv_acc_top (
         .weight_top (weight_top)
     );
 
+    // 64 x 1152 = 2 x 2 macros of 512 x 45 (words 0..1023)
+    //           + 1 macro of 128 x 64 (words 1024..1151)
     sram_sp_wrapper #(
-        .WIDTH     (64),
-        .DEPTH     (1152),
-        .ADDR_WIDTH(11)
+        .WIDTH           (64),
+        .DEPTH           (1152),
+        .ADDR_WIDTH      (11),
+        .MACRO_WORDS     (512),
+        .MACRO_BITS      (45),
+        .MACRO_ADDR_WIDTH(9),
+        .TAIL_WORDS      (128),
+        .TAIL_BITS       (64),
+        .TAIL_ADDR_WIDTH (7)
     ) u_weight_sram (
         .clk (clk),
         .ceb (busy ? wgt_feed_ceb  : ~host_weight_we),
