@@ -394,8 +394,8 @@ LEF 尺寸（使用者查詢）：
 ### 9.3 合成與 GLS 流程（P5；P6 起 core = `conv_acc_core`、testbench = `tb_conv_acc_core.sv`）
 | 腳本 | 工作 | 產出 |
 |---|---|---|
-| `02_syn/run_syn.sh [period_ns]` | 自動在 `ADFP_IP` 下找 `N16ADFP_StdCelltt0p8v25c.db`、`N16ADFP_SRAM_tt0p8v0p8v25c_100a.db`，以 `dc_shell` 執行 `scripts/syn_core.tcl` | `02_syn/core/`：netlist、SDF、SDC、DDC、`reports/`、`syn.log`；最後印出摘要 |
-| `02_syn/run_gls.sh [period_ns] [plusargs]` | 找 stdcell 與兩顆 TS1N 的 Verilog 模型，用 VCS 模擬 netlist + SDF，testbench 沿用 `tb_conv_acc_top.sv` | testbench 的逐 case 結果與 banner |
+| `02_syn/run_syn.sh [core\|chip] [period_ns]` | 自動在 `ADFP_IP` 下找 `N16ADFP_StdCelltt0p8v25c.db`、`N16ADFP_SRAM_tt0p8v0p8v25c_100a.db`（`chip` 另找 stdio `.db`），以 `dc_shell` 執行 `scripts/syn.tcl` | `02_syn/<core\|chip>/`：netlist、SDF、SDC、DDC、`reports/`、`syn.log`；最後印出摘要 |
+| `02_syn/run_gls.sh [core\|chip] [period_ns] [plusargs]` | 找 stdcell 與 SRAM（`chip` 另加 stdio）的 Verilog 模型，用 VCS 模擬 netlist + SDF，testbench 為 `tb_conv_acc_core` / `tb_chip_top` | testbench 的逐 case 結果與 banner |
 
 - RTL 以 `` `define ADFP_SRAM `` 讀入，所以 `sram_sp_macro` 直接 instance TS1N macro，DC 從 SRAM `.db` 取得時序（hard macro，不合成）。
 - `compile_ultra` + `set_max_area 0`：在滿足時脈的前提下壓面積。
