@@ -1,8 +1,8 @@
 `timescale 1ns/1ps
 
-// Top-level test for conv_acc_top against the golden data of 00_sim.
+// Test of the core (conv_acc_core) against the golden data of 00_sim.
 // Prepare: bash 00_sim/gen_golden.sh          (writes 00_sim/golden_data/)
-// Run:     cd 01_rtl && bash run_rtl.sh conv_acc_top
+// Run:     cd 01_rtl && bash run_rtl.sh conv_acc_core
 // Options (rerun the compiled ./simv): +CASE=<name>, +GOLDEN_DIR=<dir>
 //          (default ../00_sim/golden_data)
 // GLS:     bash 02_syn/run_gls.sh <period_ns>  (sets TB_CLK_PERIOD, default 10 ns)
@@ -13,12 +13,15 @@
 //      through both host ports, pulses start and changes the cfg inputs
 //      (all of it must be ignored),
 //   3. run 2: start again in the done cycle (back-to-back, same data).
-// Each run checks every output beat (value, lane mask, pixel range, no
-// duplicates), the output count (NUM_OUT), out_last on the final beat, and the
-// cycle count tiles * (RED + 22) + 5 from start to done.
+// Each run checks the 32-bit output stream against the golden values in the
+// stream order of docs/chip_io_plan.md section 4.3 (pt, channel tile, pixel
+// 8*pt+7 down to 8*pt, valid lanes), the output count (NUM_OUT), out_last on
+// the final output (with done in the same cycle), nothing after it, and the
+// cycle count sum over tiles of (RED + 18 + N_drain) + 1 from start to done,
+// N_drain = valid rows * valid lanes + invalid rows.
 // A final case resets the design in the middle of a layer and reruns it.
 // One line per case, summary banner last.
-module tb_conv_acc_top;
+module tb_conv_acc_core;
     localparam integer N        = 8;
     localparam integer MAX_OUT  = 16 * 16 * 32;
     localparam integer MODE_STD = 0;
@@ -47,11 +50,9 @@ module tb_conv_acc_top;
     logic [10:0]  host_weight_addr;
     logic [63:0]  host_ifmap_wdata, host_weight_wdata;
     wire          out_valid, out_last;
-    wire  [255:0] out_data;
-    wire  [7:0]   out_lane_mask, out_pixel;
-    wire  [5:0]   out_oc_base;
+    wire  [31:0]  out_data;
 
-    conv_acc_top dut (
+    conv_acc_core dut (
         .clk(clk), .rst_n(rst_n),
         .cfg_mode(cfg_mode), .cfg_h(cfg_h), .cfg_w(cfg_w),
         .cfg_cin(cfg_cin), .cfg_cout(cfg_cout), .cfg_pad(cfg_pad),
@@ -60,8 +61,7 @@ module tb_conv_acc_top;
         .host_ifmap_wdata(host_ifmap_wdata),
         .host_weight_we(host_weight_we), .host_weight_addr(host_weight_addr),
         .host_weight_wdata(host_weight_wdata),
-        .out_valid(out_valid), .out_data(out_data), .out_lane_mask(out_lane_mask),
-        .out_pixel(out_pixel), .out_oc_base(out_oc_base), .out_last(out_last)
+        .out_valid(out_valid), .out_data(out_data), .out_last(out_last)
     );
 
     // ------------------------------------------------------------- case data
@@ -69,7 +69,7 @@ module tb_conv_acc_top;
     logic [63:0] ifm_img [0:1023];
     logic [63:0] wgt_img [0:1151];
     logic [31:0] gold    [0:MAX_OUT-1];
-    bit          seen    [0:MAX_OUT-1];
+    integer      order   [0:MAX_OUT-1];   // golden index of the n-th streamed output
     integer      C_mode, C_h, C_w, C_cin, C_cout, C_pad, C_oh, C_ow, C_nout, C_words;
     integer      C_tiles, C_red, C_exp_cycles;
 
@@ -83,7 +83,7 @@ module tb_conv_acc_top;
     endtask
 
     function automatic bit load_case(input string name);
-        integer fd, n, k, cg, pt, ot;
+        integer fd, n, k, cg, pt, ot, t, o, r, j, p, lanes, nd, cnt;
         string  dir;
         dir = {gdir, "/", name};
         fd = $fopen({dir, "/config.txt"}, "r");
@@ -101,8 +101,28 @@ module tb_conv_acc_top;
         ot      = (C_mode == MODE_DW) ? cg : (C_cout + N - 1) / N;
         C_red   = (C_mode == MODE_DW) ? 9 * N : k * k * N * cg;
         C_tiles = pt * ot;
-        C_exp_cycles = C_tiles * (C_red + 22) + 5;
-        return 1;
+        // stream order and cycle count (docs/chip_io_plan.md 4.2, 4.3)
+        C_exp_cycles = 1;
+        cnt = 0;
+        for (t = 0; t < pt; t = t + 1)
+            for (o = 0; o < ot; o = o + 1) begin
+                lanes = (C_cout - N * o < N) ? C_cout - N * o : N;
+                nd = 0;
+                for (r = N - 1; r >= 0; r = r - 1) begin
+                    p = N * t + r;
+                    if (p < C_oh * C_ow) begin
+                        nd = nd + lanes;
+                        for (j = 0; j < lanes; j = j + 1) begin
+                            order[cnt] = p * C_cout + N * o + j;
+                            cnt = cnt + 1;
+                        end
+                    end else begin
+                        nd = nd + 1;
+                    end
+                end
+                C_exp_cycles = C_exp_cycles + C_red + 18 + nd;
+            end
+        return (cnt == C_nout);
     endfunction
 
     // Write both SRAM images through the host ports (in parallel).
@@ -149,33 +169,28 @@ module tb_conv_acc_top;
         start          = 1'b0;
     endtask
 
-    task automatic check_beat(input string tag, inout integer n_out, inout bit last_seen);
-        integer j, pix, ocb, idx;
-        bit     m;
-        pix = out_pixel;
-        ocb = out_oc_base;
+    // One streamed output: compare with the golden value expected at this
+    // position of the stream (reported as pixel / channel).
+    task automatic check_out(input string tag, inout integer n_out, inout bit last_seen);
+        integer idx;
         if (last_seen)
-            note($sformatf("%s cycle %0d: beat after out_last", tag, cyc));
-        if (pix >= C_oh * C_ow || ocb % N != 0 || ocb >= C_cout)
-            note($sformatf("%s cycle %0d: bad pixel %0d / oc_base %0d", tag, cyc, pix, ocb));
-        else
-            for (j = 0; j < N; j = j + 1) begin
-                m = (ocb + j < C_cout);
-                if (out_lane_mask[j] !== m)
-                    note($sformatf("%s pixel %0d oc %0d: lane mask %b exp %b",
-                                   tag, pix, ocb + j, out_lane_mask[j], m));
-                if (m) begin
-                    idx = pix * C_cout + ocb + j;
-                    if (seen[idx])
-                        note($sformatf("%s pixel %0d oc %0d: output repeated", tag, pix, ocb + j));
-                    seen[idx] = 1;
-                    n_out = n_out + 1;
-                    if (out_data[j*32 +: 32] !== gold[idx])
-                        note($sformatf("%s pixel %0d oc %0d: got %0d exp %0d", tag, pix, ocb + j,
-                                       $signed(out_data[j*32 +: 32]), $signed(gold[idx])));
-                end
-            end
-        if (out_last) last_seen = 1;
+            note($sformatf("%s cycle %0d: output after out_last", tag, cyc));
+        else if (n_out >= C_nout)
+            note($sformatf("%s cycle %0d: more than %0d outputs", tag, cyc, C_nout));
+        else begin
+            idx = order[n_out];
+            if (out_data !== gold[idx])
+                note($sformatf("%s output %0d (pixel %0d oc %0d): got %0d exp %0d", tag, n_out,
+                               idx / C_cout, idx % C_cout, $signed(out_data), $signed(gold[idx])));
+        end
+        n_out = n_out + 1;
+        if (out_last === 1'b1) begin
+            last_seen = 1;
+            if (n_out != C_nout)
+                note($sformatf("%s: out_last at output %0d of %0d", tag, n_out, C_nout));
+            if (done !== 1'b1)
+                note($sformatf("%s: done not high with out_last", tag));
+        end
     endtask
 
     // One layer run. Starts in the current cycle when immediate = 1 (called at
@@ -183,9 +198,8 @@ module tb_conv_acc_top;
     // reset_at >= 0: asynchronous reset after reset_at cycles, nothing checked.
     task automatic run_layer(input string tag, input bit noise, input bit immediate,
                              input integer reset_at, output integer cycles);
-        integer start_cyc, n_out, i;
+        integer start_cyc, n_out;
         bit     last_seen, finished;
-        for (i = 0; i < C_nout; i = i + 1) seen[i] = 0;
         n_out = 0; last_seen = 0; finished = 0;
         if (!immediate) @(negedge clk);
         quiet_host();
@@ -204,7 +218,7 @@ module tb_conv_acc_top;
                 return;
             end
             if (out_valid === 1'b1)
-                check_beat(tag, n_out, last_seen);
+                check_out(tag, n_out, last_seen);
             else if (out_valid !== 1'b0 || out_last !== 1'b0)
                 note($sformatf("%s cycle %0d: out_valid %b out_last %b", tag, cyc, out_valid, out_last));
             if (done === 1'b1) begin
@@ -272,7 +286,7 @@ module tb_conv_acc_top;
 
         fd = $fopen({gdir, "/case_list.txt"}, "r");
         if (fd == 0) begin
-            $display("FAIL tb_conv_acc_top : %s/case_list.txt not found, run bash 00_sim/gen_golden.sh first", gdir);
+            $display("FAIL tb_conv_acc_core : %s/case_list.txt not found, run bash 00_sim/gen_golden.sh first", gdir);
             $finish;
         end
         while ($fscanf(fd, "%s", name) == 1)
@@ -311,15 +325,15 @@ module tb_conv_acc_top;
         end
 
         if (num_fail == 0)
-            $display("ALL %0d TESTS PASSED (tb_conv_acc_top)", num_cases);
+            $display("ALL %0d TESTS PASSED (tb_conv_acc_core)", num_cases);
         else
-            $display("%0d OF %0d TESTS FAILED (tb_conv_acc_top)", num_fail, num_cases);
+            $display("%0d OF %0d TESTS FAILED (tb_conv_acc_core)", num_fail, num_cases);
         $finish;
     end
 
     initial begin
         #100000000;
-        $display("FAIL tb_conv_acc_top : TIMEOUT");
+        $display("FAIL tb_conv_acc_core : TIMEOUT");
         $finish;
     end
 endmodule

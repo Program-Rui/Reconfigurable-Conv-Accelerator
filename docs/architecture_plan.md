@@ -61,13 +61,14 @@
 ### 1.1 模組清單
 | 模組 | 檔案 | 說明 |
 |---|---|---|
-| `conv_acc_top` | `01_rtl/rtl/conv_acc_top.v` | 頂層，連接 SRAM、feeder、陣列、控制器 |
-| `conv_ctrl` | `01_rtl/rtl/conv_ctrl.v` | config 鎖存、tile 迴圈、FSM、drain / 輸出控制 |
+| `conv_acc_core` | `01_rtl/rtl/conv_acc_core.v` | core（晶片的 level 1；P6 前名為 `conv_acc_top`），連接 SRAM、feeder、陣列、控制器，32-bit 輸出串流 |
+| `conv_ctrl` | `01_rtl/rtl/conv_ctrl.v` | config 鎖存、tile 迴圈、FSM、節奏化 drain / 輸出控制 |
 | `ifmap_feeder` | `01_rtl/rtl/ifmap_feeder.v` | ifmap 位址產生、zero padding、row word 暫存器 |
 | `weight_feeder` | `01_rtl/rtl/weight_feeder.v` | weight 位址計數、DW 遮罩、column skew |
 | `pe_array` | `01_rtl/rtl/pe_array.v` | 8×8 PE 網格（參數化 N） |
 | `pe` | `01_rtl/rtl/pe.v` | 單級 MAC PE（取代 HW2 版本） |
-| `sram_sp_wrapper` | `01_rtl/rtl/sram_sp_wrapper.v` | 單埠 SRAM wrapper（合成時實例化 ADFP macro） |
+| `sram_sp_wrapper` | `01_rtl/rtl/sram_sp_wrapper.v` | 單埠 SRAM wrapper（多顆 macro 拼接，§9.1） |
+| `sram_sp_macro` | `01_rtl/rtl/sram_sp_macro.v` | 單顆 macro（`ADFP_SRAM` 時為 TS1N macro，否則為行為模型） |
 | `sram_sp_model` | `01_rtl/sim_model/sram_sp_model.v` | SRAM 行為模型（僅模擬） |
 
 HW2 遺留檔（`pe.v`、`SA.v`、`tb_pe_sa.sv`）於 P2 移至 `01_rtl/legacy/`，不再編譯（避免與新 `pe` 同名衝突），保留作參考。
@@ -236,20 +237,15 @@ else               acc <= acc + ifmap_in * weight_in;
 - Drain 時 acc 往下移，底列（row 7）每 cycle 輸出一個 row：第 d 個 drain cycle 輸出原 row `7 − d`，也就是 pixel `8·pt + 7 − d`。
 - 選擇「往下」drain 的原因：row r 在 drain 第 r cycle 後就不再被使用，後續的 tile overlap 優化（§10）可以直接在這個基礎上進行。
 
-### 6.2 輸出介面（無 backpressure，接收端每 cycle 都必須能接收）
-> P6 起改為 32-bit 串流（方案 A），見 `docs/chip_io_plan.md` §4；本節描述 P4 的介面。
-
+### 6.2 輸出介面（P6 起：32-bit 串流，方案 A；無 backpressure）
 | Port | 寬度 | 說明 |
 |---|---|---|
-| `out_valid` | 1 | 本 cycle 輸出有效（padding slot p ≥ P 不輸出） |
-| `out_data` | 256 | lane j = INT32 結果，對應 oc = `out_oc_base + j` |
-| `out_lane_mask` | 8 | lane j 有效 ⇔ oc < Cout（DW：oc < Cin） |
-| `out_pixel` | 8 | 扁平化輸出 pixel 編號 `oy·OW + ox` |
-| `out_oc_base` | 6 | 8·cot（DW 為 8·cg） |
-| `out_last` | 1 | 整層最後一筆輸出 |
+| `out_valid` | 1 | 本 cycle 的 `out_data` 是一個輸出值 |
+| `out_data` | 32 | 一個 INT32 結果（bottom row 的 8 選 1，打一級暫存器） |
+| `out_last` | 1 | 整層最後一個輸出；`done` 在同一個 cycle |
 
-- 接收端可直接計算 HWC 位址 `out_pixel · Cout + out_oc_base + j`。
-- 備註：256-bit 輸出埠在 block-level APR 是可行的；如果之後要放 IO pad，再評估改成序列化輸出。
+- 順序固定（`docs/chip_io_plan.md` §4.3）：`pt` → channel tile → pixel 8·pt+7 到 8·pt（只送 < OH·OW 的）→ lane 0..L−1。接收端依 config 自行換算 HWC 位址。
+- P4 的 256-bit 介面（`out_pixel`、`out_oc_base`、`out_lane_mask`）已移除。
 
 ---
 
@@ -277,11 +273,12 @@ else               acc <= acc + ifmap_in * weight_in;
 ### 7.3 控制埠
 - `start`（idle 時的 1-cycle pulse）、`busy`、`done`（整層完成的 1-cycle pulse）。
 
-### 7.4 FSM（P4 實作：`conv_ctrl`）
+### 7.4 FSM（P4 實作，P6 改為節奏化 drain：`conv_ctrl`）
 ```
-IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> FEED (next tile)
-                                                                         +--> IDLE + done pulse (last tile)
+IDLE --start--> FEED --(issue_last)--> POST (pc = 1 .. 17) --> DRAIN (row 0..7, lane 0..L-1) --+--> FEED (next tile)
+                                                                                              +--> IDLE + done (last tile)
 ```
+> P6 起：pc 17 之後進入 DRAIN，每列有效 pixel 逐 lane 送出（每 cycle 一個 INT32），送最後一個 lane 時 drain；無效列只花 1 cycle。最後一次 drain 的下一個 cycle 發出下一個 tile 的 `tile_start` 或 `done`。每個 tile **RED + 18 + N_drain** cycles，整層 **Σ + 1**（`docs/chip_io_plan.md` §4.2）。以下為 P4 的原始描述。
 - `start`（IDLE 時）鎖存 config 並算出 feeder 需要的靜態值（OH、OW、CG−1、channel 遮罩等），同一個 cycle 發出第一個 `tile_start`（含 `layer_start`）。
 - FEED：歸約步由 feeder 自行排序；控制器只等 `issue_last`（T0 + RED）。
 - POST：`pc` = issue_last 之後的 cycle 數。
@@ -294,7 +291,22 @@ IDLE --start--> FEED --(ifmap_feeder.issue_last)--> POST (pc = 1 .. 25) --+--> F
 
 ---
 
-## 8. 效能（P4 實測，tile = RED + 22 cycles，整層 + 5）
+## 8. 效能
+
+### 8.1 P6（方案 A：32-bit 串流，tile = RED + 18 + N_drain，整層 + 1）
+| 測例 | 總 cycles | MACs | MACs/cycle | 利用率 |
+|---|---|---|---|---|
+| PDF STD 5×5×4→8, pad 0 | 260 | 2592 | 10.0 | 16% |
+| PDF DW 5×5×4, pad 0 | 224 | 324 | 1.4 | 2% |
+| PDF PW 5×5×4→8 | 312 | 800 | 2.6 | 4% |
+| STD 8×8×8→8, pad 1 | 1233 | 36864 | 29.9 | 47% |
+| STD 16×16×32→32, pad 1 | 47361 | 2359296 | 49.8 | 78% |
+| DW 16×16×32, pad 1 | 19713 | 73728 | 3.7 | 6% |
+| PW 16×16×32→32 | 14593 | 262144 | 18.0 | 28% |
+
+- 32 根輸出腳每 cycle 一個 INT32，DW / PW 主要受輸出頻寬限制（`docs/chip_io_plan.md` §4.4）。
+
+### 8.2 P4（256-bit 輸出，tile = RED + 22 cycles，整層 + 5）
 
 | 測例 | tiles | RED | 總 cycles | MACs | MACs/cycle | 利用率 |
 |---|---|---|---|---|---|---|
@@ -379,7 +391,7 @@ LEF 尺寸（使用者查詢）：
 - 面積主要構成（估）：PE 64 × 49 = 3136 flops + 64 個 8×8 乘法器 + 64 個 32b 加法器；feeder 約 512（row word）+ 288（weight skew）+ 72（座標）+ 小型控制暫存器；SRAM 需求 17 KB，以 macro 拼接實作（§9.1.1，共 9 顆）。
 - SDC 初始時脈週期在合成階段掃描決定（P5）。
 
-### 9.3 合成與 GLS 流程（P5，core = `conv_acc_top`）
+### 9.3 合成與 GLS 流程（P5；P6 起 core = `conv_acc_core`、testbench = `tb_conv_acc_core.sv`）
 | 腳本 | 工作 | 產出 |
 |---|---|---|
 | `02_syn/run_syn.sh [period_ns]` | 自動在 `ADFP_IP` 下找 `N16ADFP_StdCelltt0p8v25c.db`、`N16ADFP_SRAM_tt0p8v0p8v25c_100a.db`，以 `dc_shell` 執行 `scripts/syn_core.tcl` | `02_syn/core/`：netlist、SDF、SDC、DDC、`reports/`、`syn.log`；最後印出摘要 |
@@ -433,7 +445,7 @@ LEF 尺寸（使用者查詢）：
 | `tb_pe_array` | `pe_array` | 手動餵 skew 資料，比對矩陣乘法結果 |
 | `tb_ifmap_feeder` | `ifmap_feeder` + SRAM model | 位址序列、zero padding、跨列、Cin 遮罩 |
 | `tb_weight_feeder` | `weight_feeder` + SRAM model | 位址序列、DW one-hot、skew |
-| `tb_conv_acc_top` | 全系統 | Host 載入 → start → 收集輸出 → 與 golden 比對 |
+| `tb_conv_acc_core` | core（P6 前為 `tb_conv_acc_top`） | Host 載入 → start → 收集 32-bit 串流 → 依串流順序與 golden 比對、檢查 cycle 數；RTL 與 GLS ① 共用 |
 
 - 輸出格式遵守 `CLAUDE.md` §4（每 case 一行、最後總結 banner），方便截圖回報。
 

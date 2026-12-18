@@ -3,7 +3,7 @@
 # ==============================================================================
 # Script Name: run_syn.sh
 # Usage: bash run_syn.sh [period_ns]
-# Description: Design Compiler synthesis of the core (conv_acc_top, level 1 of
+# Description: Design Compiler synthesis of the core (conv_acc_core, level 1 of
 #              docs/chip_io_plan.md) with the ADFP N16 tt0p8v25c libraries.
 #              Runs from any directory; results go to 02_syn/core/.
 # ==============================================================================
@@ -15,7 +15,7 @@
 # that is found more than once (or not at all) can be given directly:
 #   csh: setenv ADFP_IP <dir>   setenv STD_DB <file.db>   setenv SRAM_DB <file.db>
 # Outputs in 02_syn/core/:
-#   conv_acc_top_syn.{v,sdf,sdc,ddc}   netlist, delays, constraints, database
+#   conv_acc_core_syn.{v,sdf,sdc,ddc}   netlist, delays, constraints, database
 #   reports/*.rpt                      area, timing, qor, violators, references
 #   syn.log                            full DC log
 # The last lines print a short summary (area, slack, checks).
@@ -54,7 +54,7 @@ echo "Running dc_shell (period $PERIOD ns), log: 02_syn/$OUT/syn.log ..."
 # ------------------------------------------------------------------ summary
 LOG=$OUT/syn.log
 RPT=$OUT/reports
-if [ ! -f "$OUT/conv_acc_top_syn.v" ]; then
+if [ ! -f "$OUT/conv_acc_core_syn.v" ]; then
     echo "SYN FAILED : no netlist written, see 02_syn/$LOG"
     grep -m 3 "^Error" "$LOG"
     exit 1
@@ -77,8 +77,8 @@ viol=$(awk '/VIOLATED/ {n[s]++; next}
 n_viol=$(awk '/VIOLATED/ && s != "max_area" && s != "max_leakage_power" {n++; next}
               /^ +(max|min)_/ {s=$1}
               END {print n + 0}' "$RPT/violators.rpt")
-n_m512=$(grep -c "^ *TS1N16ADFPCLLLVTA512X45M4SWSHOD " "$OUT/conv_acc_top_syn.v")
-n_m128=$(grep -c "^ *TS1N16ADFPCLLLVTA128X64M4SWSHOD " "$OUT/conv_acc_top_syn.v")
+n_m512=$(grep -c "^ *TS1N16ADFPCLLLVTA512X45M4SWSHOD " "$OUT/conv_acc_core_syn.v")
+n_m128=$(grep -c "^ *TS1N16ADFPCLLLVTA128X64M4SWSHOD " "$OUT/conv_acc_core_syn.v")
 echo "SYN core : period $PERIOD ns"
 echo "  area   : total $area_total, macros $area_macro (512x45 x$n_m512, 128x64 x$n_m128)"
 echo "  timing : worst setup slack $slack, TNS $tns, worst hold slack $hold"
