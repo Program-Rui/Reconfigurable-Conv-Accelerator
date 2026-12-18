@@ -20,5 +20,8 @@ __pycache__/
 
 # Synthesis / gate-level simulation outputs (02_syn, generated on the workstation)
 02_syn/core/
+02_syn/chip/
 02_syn/gls/
+02_syn/gls_core/
+02_syn/gls_chip/
 02_syn/*.log

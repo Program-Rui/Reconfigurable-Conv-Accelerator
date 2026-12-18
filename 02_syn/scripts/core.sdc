@@ -1,4 +1,4 @@
-# Timing constraints of the core (conv_acc_core). Sourced by syn_core.tcl,
+# Timing constraints of the core (conv_acc_core). Sourced by syn.tcl,
 # which sets PERIOD (ns). Library units are assumed to be ns / pF.
 
 create_clock -name clk -period $PERIOD [get_ports clk]

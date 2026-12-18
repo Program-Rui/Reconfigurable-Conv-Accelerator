@@ -40,7 +40,9 @@ chip_top                      (level 3: pad ring, structural netlist)
 | 3 | `chip_top` | `01_rtl/rtl/chip_top.v` | 手寫結構化 netlist，只 instance pad cell 與 `conv_acc_io` |
 
 - 方案 A 的「PISO」其實就是 drain 的節奏控制加一個 8 選 1 mux，和 drain 共用計數器，所以放在 core 的 `conv_ctrl` 最省；level 2 只做 SIPO、config 暫存器與 IO 邊界的暫存器。
-- 所有 IO 訊號在 level 2 先打一級暫存器（輸入進來、輸出出去都是 flop 直接接 pad），讓晶片層級的 IO 時序和 core 的內部時序分開，合成 ② 只要設定簡單的 input / output delay。
+- 所有 IO 訊號在 pad 與邏輯之間都只隔一級 flop（輸入進來、輸出出去都是 flop 直接接 pad），讓晶片層級的 IO 時序和 core 的內部時序分開，合成 ② 只要設定簡單的 input / output delay。
+  - 輸入：`conv_acc_io` 先打一級暫存器。
+  - 輸出（P7 細化）：`busy`、`out_valid`、`out_data` 在 core 內本來就是 flop 的輸出（`conv_ctrl` 的 `busy / out_valid`、`conv_acc_core` 的 `out_data`），中間沒有組合邏輯，所以**不再多打一級**，省下 34 個 flop。
 
 ---
 
@@ -74,7 +76,8 @@ chip_top                      (level 3: pad ring, structural netlist)
 ### 3.1 拍與 word
 - 一個 64-bit word 分 4 拍送（`IN_W = 16`），**低位先送**：第 k 拍是 `word[16k+15 : 16k]`。
 - 4 拍內 `in_cmd` 必須相同；拍與拍之間可以有空檔（`in_valid = 0`）。
-- SIPO = 48-bit 移位暫存器 + 2-bit 拍計數器；第 4 拍到達時組成完整 word，下一個 cycle 寫入目的地。
+- SIPO = 48-bit 移位暫存器 + 2-bit 拍計數器。第 4 拍進到輸入暫存器的那個 cycle，`{第 4 拍, 移位暫存器}` 直接當作寫入資料送到 core 的 host 埠（同一個 cycle 寫入 SRAM），不另外存一個 64-bit word 暫存器（P7 細化，省 64 個 flop）。
+- 保留的 `in_cmd = 3` 也照樣計拍，只是組好的 word 被丟掉，所以不會打亂 4 拍的對齊。
 
 ### 3.2 目的地與位址
 | `in_cmd` | 寫入 | 位址 |
@@ -85,7 +88,7 @@ chip_top                      (level 3: pad ring, structural netlist)
 
 - **寫 CONFIG 會把兩個位址計數器歸 0**；rst_n 也會。一般的使用順序是：CONFIG → IFMAP word 0..N−1 → WEIGHT word 0..M−1 → `start`。
 - 檔案格式沿用 P1 的 `ifmap_sram.hex` / `weight_sram.hex`，host 依序送出即可（不需要送沒用到的位址）。
-- `busy = 1` 時 SIPO 完全不動作（`in_valid` 被忽略，計數器不變）。
+- `busy = 1` 時 SIPO 完全不動作（`in_valid` 被忽略，計數器不變）。精確地說：`busy` 接腳為 1 的那個 cycle 送進來的 `in_valid` 與 `start` 在進入輸入暫存器時就被丟掉，進到暫存器之後若 core 已經 busy 也不處理；所以 host 在 busy 期間送什麼都沒有影響，`busy` 降下的那一刻也沒有競爭（P7 細化）。
 
 ### 3.3 CONFIG word 的位元配置（欄位對齊 byte，方便看 hex）
 | 位元 | 欄位 | 範圍 |
@@ -101,7 +104,8 @@ chip_top                      (level 3: pad ring, structural netlist)
 config 暫存器只存 25 個有用的 bit，接到 core 的 `cfg_*`；core 仍在 `start` 時自行鎖存與推導（不變）。
 
 ### 3.4 `start`
-- `start` 和輸入資料一樣先打一級暫存器，並延遲到和「第 4 拍 → 寫入」相同的級數，所以 **`start` 可以緊接在最後一拍的下一個 cycle**，不會比最後一筆寫入更早到 core。
+- `start` 和輸入資料一樣先打一級暫存器。最後一拍在進入輸入暫存器的那個 cycle 就寫進 SRAM，所以 **`start` 可以緊接在最後一拍的下一個 cycle**，不會比最後一筆寫入更早到 core。
+- 因為多了這一級，從 `start` 接腳到 `busy` 接腳降回 0，比 core 的 cycle 數（§4.2）多 1 個 cycle。
 - `busy = 1` 時的 `start` 被忽略（core 原本的行為）。
 
 ### 3.5 重置
@@ -165,10 +169,40 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 ---
 
 ## 5. Pad 層（`chip_top`）
-- 每根訊號腳一顆 stdio pad cell：輸入用 input pad、輸出用 output pad；`clk` 走 input pad（是否有專用的 clock pad 依 stdio 文件）。
-- 電源：core 電源 / 接地 pad 與 IO 電源 / 接地 pad 各數顆，數量依 stdio 的規則；corner、filler pad 在 APR 時放。
-- **pad cell 的名稱、腳位（例如 `I / C / OEN / PAD`）與電源規則要從 stdio 的 library / 文件確認**，於 P7 開始前請使用者提供（§8）。
-- `chip_top.v` 只有 instance，沒有邏輯；合成 ② 對 pad 設 `dont_touch`。
+
+### 5.1 ADFP stdio 的 cell（使用者查詢，2026-12-18）
+| cell | 腳位 | 用途 |
+|---|---|---|
+| `PDCDG_H` / `PDCDG_V` | `I, OEN, IE, C, PAD` | 雙向訊號 pad（`_H` / `_V` 為兩種擺放方向） |
+| `PVDD1CDGM_H` / `_V` | 無訊號腳 | core 電源 pad（VDD） |
+| `PVDD2CDGM_H` / `_V` | 無訊號腳 | IO 電源 pad（VDDPST） |
+| `PCORNER` | 無 | 四個角落 |
+| `PFILLER00001 / 00048 / 01008 / 10080` | 無 | pad 之間的填充 |
+| `PRCUT_H` / `_V` | 無 | 電源環切斷（只有一個電源域，不使用） |
+
+- `PDCDG` 腳位（TSMC IO 慣例）：`I` 是 core 往外送的資料，`OEN` 低態有效的輸出致能，`IE` 輸入致能，`C` 是送進 core 的資料，`PAD` 接外部。
+  - 輸入腳：`OEN = 1`、`IE = 1`、`I = 0`，使用 `C`。
+  - 輸出腳：`OEN = 0`、`IE = 0`、`I = 訊號`，`C` 不接。
+  - 沒有專用的 clock pad，`clk` 也用輸入腳的接法。
+- ADFP 沒有獨立的 VSS pad cell（電源 pad 與 corner / filler 都帶 `VSS` 腳）；VSS 的接法在 APR（P8）依 LEF 處理。
+
+### 5.2 Pad 配置（64 顆，每邊 16 顆）
+沒有電源規則的文件，先採每邊各 1 顆 core 電源（`PVDD1CDGM`）與 1 顆 IO 電源（`PVDD2CDGM`），共 8 顆；APR 時若 IR drop 或 ESD 檢查需要再增加。
+
+| 邊 | 訊號 pad（14 顆）＋ 電源 2 顆 |
+|---|---|
+| 左 | `clk`、`rst_n`、`start`、`in_valid`、`in_cmd[1:0]`、`in_data[7:0]` |
+| 下 | `in_data[15:8]`、`busy`、`out_valid`、`out_data[3:0]` |
+| 右 | `out_data[17:4]` |
+| 上 | `out_data[31:18]` |
+
+- 每邊用哪一種方向（`_H` 或 `_V`）依 LEF 的 SIZE 決定：pad 要把長邊朝向晶片內部，所以左右兩邊用「寬大於高」的那一種，上下兩邊用另一種。**先暫定左右 `_H`、上下 `_V`**，以使用者回報的 LEF 尺寸確認後再修正（只影響 `chip_top.v` 的 cell 名稱）。
+- 實際的 pad 順序在 APR 的 IO 配置檔決定；netlist 只需要每顆 pad 的方向正確。
+
+### 5.3 netlist 與模擬
+- `chip_top.v` 只有 instance，沒有邏輯：56 顆 `PDCDG`、8 顆電源 pad、`conv_acc_io`；tie-off 用常數 `1'b0 / 1'b1`（合成時換成 tie cell）。corner 與 filler 在 APR 加入。
+- 合成 ② 對所有 pad 設 `dont_touch`（電源 pad 沒有接線，不設的話會被當成無用的 cell 刪掉）。
+- RTL 模擬：`01_rtl/sim_model/` 放 pad 的行為模型（與 ADFP cell 同名、同腳位，只做 `PAD = OEN ? z : I`、`C = IE ? PAD : 0`），不進合成；GLS 改用 ADFP 的 stdio Verilog 模型。
 
 ---
 
@@ -186,7 +220,10 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 - pad 層沒有東西要合成，所以合成是兩次；GLS 是三次。
 - 合成 ① 用來找 core 的最高頻率與面積（最佳化都在這一步做）；合成 ② 使用相同的時脈週期，再加上 IO delay。
 - 目錄：`02_syn/core/`、`02_syn/chip/`、`03_apr/`；腳本與 `run_rtl.sh` 相同的原則，每個腳本只做一件事。
-- testbench 以 `+define+GLS` 切換讀入 netlist 與 SDF；golden data 相同。
+- 腳本（P7）：合成與 GLS 共用同一組腳本，以第一個參數選擇對象。
+  - `bash 02_syn/run_syn.sh [core|chip] [period]`：預設 `core`；`chip` 時多搜尋 stdio 的 `.db`（`N16ADFP_StdIO*tt*.db`，可用 `IO_DB` 指定），SDC 用 `scripts/chip.sdc`，對所有 pad 設 `dont_touch`。DC 腳本改名為 `scripts/syn.tcl`（core 與 chip 共用）。
+  - `bash 02_syn/run_gls.sh [core|chip] [period] [plusargs]`：`chip` 時多加 stdio 的 Verilog 模型（`N16ADFP_StdIO.v`，可用 `IO_V` 指定），testbench 為 `tb_chip_top`；模擬目錄為 `02_syn/gls_core/`、`02_syn/gls_chip/`。
+- testbench 不需要切換：GLS 直接把 netlist 換成 RTL 的同名 module，時脈週期由 `+define+TB_CLK_PERIOD` 帶入；golden data 相同。
 
 ---
 
@@ -204,7 +241,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 |---|---|---|---|
 | P5 | `feature/synthesis` | SRAM 拼接；core 的 DC 腳本與 SDC；合成 ①、GLS ① 流程（以目前的 core 建立 baseline） | **已完成**（PR #9）：1.0 ns `SYN CLEAN`、52,452.8 µm²、GLS ① 22/22（`architecture_plan.md` §9.3.1） |
 | P6 | `feature/output-stream` | 方案 A：`conv_ctrl` 節奏化 drain、core 改名與介面變更、core testbench 更新；重跑合成 ① / GLS ① | **已完成**：RTL `tb_conv_acc_core` 22/22、合成 ① 1.0 ns `SYN CLEAN`、GLS ① 22/22（使用者回報，2026-12-18） |
-| P7 | `feature/chip-io` | `conv_acc_io`、`chip_top`（pad）、chip testbench；合成 ②、GLS ② | RTL 與 GLS ② PASS |
+| P7 | `feature/chip-io` | `conv_acc_io`、`chip_top`（pad）、chip testbench；合成 ②、GLS ② | RTL 與 GLS ② PASS（實作完成，待工作站驗證） |
 | P8 | `feature/apr` | 整顆晶片 APR、DRC / LVS、GLS ③ | 完成後 **`dev` 合併進 `main`** |
 
 - 原本的選做優化（DW 專用資料流、tile overlap）延後到 P8 之後再評估；tile overlap 在方案 A 下效益很小。
@@ -214,5 +251,5 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 ## 9. 待確認事項
 1. ~~pad 總數上限~~：沒有上限（已確認）。
 2. ~~stdcell 的 `.db`~~：`N16ADFP_StdCelltt0p8v25c.db`（已確認；路徑由合成腳本自動搜尋）。
-3. stdio 的 pad cell 名稱、腳位與電源 pad 規則（P7 需要）。
+3. ~~stdio 的 pad cell 名稱與腳位~~：見 §5.1（已確認）。仍待確認：`_H` / `_V` 的 LEF 尺寸（決定每邊用哪一種）、stdio `.db` 與 Verilog 模型的檔名、電源 pad 數量規則。
 4. APR 工具與 ADFP 的 flow 範本（P8 需要）。
