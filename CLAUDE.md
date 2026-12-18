@@ -56,7 +56,7 @@
   - 不需上傳：`docs/`、`CLAUDE.md`、`README.md`、`background.pdf`、`.git*` 設定檔，以及 `00_sim/golden_data/`（在工作站產生）。
   - **工作站的互動 shell 是 csh / tcsh**：給使用者的指令必須相容 csh（例如合併 stderr 用 `|&`，不可用 `2>&1`；不可用 bash 專屬語法）。`.sh` 腳本內部以 `bash` 執行，不受影響。
   - 所有要上傳的檔案必須是 LF 換行（`.gitattributes` 已強制），否則 Linux 上的 `.sh` 會出現 `$'\r': command not found`。
-- **腳本職責分離**：`00_sim/gen_golden.sh` 只產生測資；`01_rtl/run_rtl.sh` 只做 RTL 編譯 / 模擬 / 波形；`02_syn/run_syn.sh` 只做合成；`02_syn/run_gls.sh` 只做 gate-level 模擬；不混入其他工作。
+- **腳本職責分離**：`00_sim/gen_golden.sh` 只產生測資；`01_rtl/run_rtl.sh` 只做 RTL 編譯 / 模擬 / 波形；`02_syn/run_syn.sh` 只做合成；`02_syn/run_gls.sh` 只做 gate-level 模擬；`03_apr/run_apr.sh` 只做 APR；不混入其他工作。
 
 ## 5. RTL 撰寫規範
 - RTL 使用 Verilog-2001 可合成寫法（`.v`）；testbench 使用 SystemVerilog（`.sv`）。

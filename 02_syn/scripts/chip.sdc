@@ -14,12 +14,15 @@ set_false_path -from [get_ports rst_n]
 # Same hold fixing as the core (SRAM macro inputs, see core.sdc).
 set_fix_hold [get_clocks clk]
 
-# Pins. The testbench drives inputs and samples outputs at the falling edge,
-# so both get half a period, pad delay included. Every input pad feeds a
-# register of conv_acc_io and every output pad is driven by a core register.
+# Pins (docs/apr_plan.md section 5). The testbench drives inputs at the
+# falling edge (input delay half a period) and samples outputs 0.1 period
+# before the next rising edge (output delay 0.1 period), so an output has
+# almost a whole period for clock latency + clock-to-q + output pad. Every
+# input pad feeds a register of conv_acc_io and every output pad is driven by
+# a core register.
 set data_in [remove_from_collection [all_inputs] [get_ports {clk rst_n}]]
 set_input_delay      [expr {0.5 * $PERIOD}] -clock clk $data_in
-set_output_delay     [expr {0.5 * $PERIOD}] -clock clk [all_outputs]
+set_output_delay     [expr {0.1 * $PERIOD}] -clock clk [all_outputs]
 set_input_transition 0.05  $data_in
 set_load             0.005 [all_outputs]
 

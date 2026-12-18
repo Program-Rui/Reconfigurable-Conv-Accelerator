@@ -97,6 +97,13 @@ CTS 之後，clock 從 `clk` 接腳經過 clock pad 再經過 clock tree 才到 
 
 這是對已驗證的 P7（合成 ② / GLS ②）的小修改：要重跑合成 ② 與 GLS ②，core 不受影響。
 
+實作細節（P8a）：
+- `tb_chip_top`：每個 cycle 先在 negedge 驅動輸入，再於 posedge 前 `TB_OUT_SKEW`（預設 0.1）個週期取樣輸出。取樣時的 cycle 編號與原本在 negedge 取樣相同，所以 cycle 數的檢查不變。
+- host 要到取樣點才看得到 `busy` 降下，所以：
+  - back-to-back 的第二次 `start` 改在 `busy` 降下後的下一個 negedge 送出（接腳上晚 1 個 cycle）；
+  - busy 期間的輸入雜訊在預期結束前 3 個 cycle 停止，避免雜訊在 `busy` 降下後被當成有效輸入。
+- `02_syn/scripts/chip.sdc`：`set_output_delay 0.1P`；APR 的 SDC 由 `apr.tcl` 產生，內容相同（去掉 DC 專用的指令）。
+
 ---
 
 ## 6. GLS ③
@@ -137,6 +144,16 @@ CTS 之後，clock 從 `clk` 接腳經過 clock pad 再經過 clock tree 才到 
 | P8c | `feature/apr-gls` | `run_gls.sh apr`、GLS ③ | GLS ③ 全部 PASS → **`dev` 合併進 `main`** |
 
 - 第一次跑 Innovus 時錯誤多半來自 collateral 路徑、pin 名稱、site 名稱，分段可以讓每次截圖只處理一小段。
+- P8a 的指令：`bash 03_apr/run_apr.sh floorplan [period]`（不寫 stage 時預設就是 `floorplan`）。
+
+### 8.1 Collateral（使用者查詢，2026-12-18）
+| 類別 | 檔案（`Collaterals/` 之下） |
+|---|---|
+| tech LEF | `Tech/APR/N16ADFP_APR_Innovus/N16ADFP_APR_Innovus_11M.10a.tlef` |
+| cell LEF | `IP/stdcell/N16ADFP_StdCell/LEF/lef/N16ADFP_StdCell.lef`、`IP/sram/N16ADFP_SRAM/LEF/N16ADFP_SRAM_100a.lef`、`IP/stdio/N16ADFP_StdIO/LEF/N16ADFP_StdIO.lef` |
+| Liberty | `N16ADFP_StdCelltt0p8v25c.lib`（NLDM）、`N16ADFP_SRAM_tt0p8v0p8v25c_100a.lib`、`N16ADFP_StdIOtt0p8v1p8v25c.lib` |
+| QRC | `Tech/RC/N16ADFP_QRC/{worst,best}/qrcTechFile`（沒有 typical：setup 用 worst、hold 用 best） |
+| 不使用 | `IP/bondpad`（bond pad）、`IP/pll`、`Tech/LVS`（Pegasus，工作站不能跑） |
 
 ---
 

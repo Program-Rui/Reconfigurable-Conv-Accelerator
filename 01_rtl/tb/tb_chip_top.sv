@@ -15,7 +15,9 @@
 //      cycles between beats,
 //   2. run 1: start; while busy the testbench drives random in_valid /
 //      in_cmd / in_data and start pulses (all must be ignored),
-//   3. run 2: start again in the cycle busy falls (back-to-back, same data).
+//   3. run 2: start again right after busy falls (back-to-back, same data).
+// Inputs are driven at falling edges, outputs sampled 0.1 period before the
+// rising edge (TB_OUT_SKEW), as in the chip constraints (docs/apr_plan.md 5).
 // Each run checks the out_data stream value by value in the stream order of
 // docs/chip_io_plan.md section 4.3, the output count, that nothing follows the
 // cycle busy falls, and the cycle count from the start pin to busy falling:
@@ -42,6 +44,17 @@ module tb_chip_top;
     always #(`TB_CLK_PERIOD / 2.0) clk = ~clk;
     integer cyc = 0;
     always @(posedge clk) cyc <= cyc + 1;
+
+    // Outputs are sampled OUT_SKEW periods before each rising edge (matches
+    // set_output_delay 0.1P of chip.sdc / the APR constraints); inputs are
+    // driven at the falling edge (set_input_delay 0.5P).
+`ifndef TB_OUT_SKEW
+`define TB_OUT_SKEW 0.1
+`endif
+    // Called at a falling edge: wait until the output sample point.
+    task automatic sample;
+        #(`TB_CLK_PERIOD * (0.5 - `TB_OUT_SKEW));
+    endtask
 
     // ------------------------------------------------------------- DUT
     logic        rst_n, start, in_valid;
@@ -187,20 +200,31 @@ module tb_chip_top;
         n_out = n_out + 1;
     endtask
 
-    // One layer run. Starts in the current cycle when immediate = 1 (called at
-    // the falling edge of the cycle busy fell), otherwise at the next falling
-    // edge. reset_at >= 0: asynchronous reset after reset_at cycles, nothing
-    // checked.
+    // One layer run. Inputs are driven at falling edges; outputs are sampled
+    // OUT_SKEW before each rising edge (sample()). The cycle number seen at a
+    // sample is the one of the preceding falling edge, so cycle counts are the
+    // same as sampling at the falling edge.
+    // immediate = 1: start at the next falling edge (called right after the
+    // sample that saw busy fall: back-to-back, one cycle after busy fell at the
+    // pins); otherwise one idle cycle first.
+    // Noise (random inputs while busy) stops 3 cycles before the expected end,
+    // because the host only sees busy fall at the sample before the next edge.
+    // reset_at >= 0: asynchronous reset after reset_at cycles, nothing checked.
     task automatic run_layer(input string tag, input bit noise, input bit immediate,
                              input integer reset_at, output integer cycles);
         integer start_cyc, n_out;
         bit     was_busy;
         n_out = 0; was_busy = 0;
-        if (!immediate) @(negedge clk);
+        @(negedge clk);
+        if (!immediate) begin
+            quiet_pins();
+            @(negedge clk);
+        end
         quiet_pins();
         start = 1'b1;
         start_cyc = cyc;
         forever begin
+            // ---- drive (falling edge)
             @(negedge clk);
             if (reset_at >= 0 && cyc - start_cyc == reset_at) begin
                 #(`TB_CLK_PERIOD / 5.0) rst_n = 1'b0;
@@ -211,6 +235,12 @@ module tb_chip_top;
                 cycles = 0;
                 return;
             end
+            if (noise && was_busy && reset_at < 0 && cyc - start_cyc < C_exp_cycles - 3)
+                drive_noise();
+            else
+                quiet_pins();
+            // ---- sample (OUT_SKEW before the rising edge)
+            sample();
             if (out_valid === 1'b1)
                 check_out(tag, n_out);
             else if (out_valid !== 1'b0)
@@ -229,12 +259,7 @@ module tb_chip_top;
                 note($sformatf("%s: busy still high after %0d cycles", tag, cyc - start_cyc));
                 break;
             end
-            if (noise && busy === 1'b1 && reset_at < 0)
-                drive_noise();
-            else
-                quiet_pins();
         end
-        quiet_pins();
         cycles = cyc - start_cyc;
         if (reset_at < 0) begin
             if (n_out != C_nout)
@@ -248,6 +273,8 @@ module tb_chip_top;
     task automatic check_idle(input string tag);
         repeat (4) begin
             @(negedge clk);
+            quiet_pins();
+            sample();
             if (out_valid !== 1'b0 || busy !== 1'b0)
                 note($sformatf("%s cycle %0d: out_valid %b busy %b after the layer",
                                tag, cyc, out_valid, busy));
