@@ -202,6 +202,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 ### 5.3 netlist 與模擬
 - `chip_top.v` 只有 instance，沒有邏輯：56 顆 `PDCDG`、8 顆電源 pad、`conv_acc_io`；tie-off 用常數 `1'b0 / 1'b1`（合成時換成 tie cell）。corner 與 filler 在 APR 加入。
 - 合成 ② 對所有 pad 設 `dont_touch`（電源 pad 沒有接線，不設的話會被當成無用的 cell 刪掉）。
+- clock pad：APR 做 CTS 之前，`u_pad_clk` 的輸出直接推所有 flop 的 clock pin，DC 算出的 PAD→C 延遲約 547 ns（第一次 GLS ② 因此 clock 被濾掉、全部 FAIL）。合成時的時序分析用的是理想時脈（latency 0），所以寫 SDF 前把 clock pad 的 PAD→C、IE→C 標成 0，讓 GLS ② 與合成的時序假設一致；真實的 clock 延遲在 APR 的 CTS 之後由 GLS ③ 驗證。`run_syn.sh chip` 的摘要會印出 SDF 裡的這個值，不是 0 就判為 `SYN HAS ISSUES`。
 - RTL 模擬：`01_rtl/sim_model/` 放 pad 的行為模型（與 ADFP cell 同名、同腳位，只做 `PAD = OEN ? z : I`、`C = IE ? PAD : 0`），不進合成；GLS 改用 ADFP 的 stdio Verilog 模型。
 
 ---

@@ -101,11 +101,17 @@ n_pad=$(grep -c "^ *PDCDG_[HV] " "$NET")
 n_pwr=$(grep -c "^ *PVDD[12]CDGM_[HV] " "$NET")
 echo "SYN $TARGET : period $PERIOD ns"
 echo "  area   : total $area_total, macros $area_macro (512x45 x$n_m512, 128x64 x$n_m128)"
-[ "$TARGET" = chip ] && echo "  pads   : signal $n_pad, power $n_pwr"
+clk_ok=1
+if [ "$TARGET" = chip ]; then
+    # clock pad PAD->C delay written to the SDF (must be ideal, see syn.tcl)
+    clk_pad=$(grep -A 8 "(INSTANCE u_pad_clk)" "$OUT/${TOP}_syn.sdf" | awk '/IOPATH PAD C/ {print $4; exit}')
+    clk_ok=$(echo "$clk_pad" | awk -F'[(:]' '{print ($2 != "" && $2 + 0 < 0.001) ? 1 : 0}')
+    echo "  pads   : signal $n_pad, power $n_pwr, clock pad PAD->C in SDF ${clk_pad:-missing}"
+fi
 echo "  timing : worst setup slack $slack, TNS $tns, worst hold slack $hold"
 echo "  checks : errors $n_err, latches $n_latch, unresolved $n_unres, violations (without area/leakage goals) $n_viol"
 echo "  groups : ${viol:-none}"
-if [ "$n_err" -eq 0 ] && [ "$n_latch" -eq 0 ] && [ "$n_unres" -eq 0 ] && [ "$n_viol" -eq 0 ]; then
+if [ "$n_err" -eq 0 ] && [ "$n_latch" -eq 0 ] && [ "$n_unres" -eq 0 ] && [ "$n_viol" -eq 0 ] && [ "$clk_ok" -eq 1 ]; then
     echo "SYN CLEAN ($TARGET, period $PERIOD ns)"
 else
     echo "SYN HAS ISSUES ($TARGET, period $PERIOD ns), see 02_syn/$OUT/reports and syn.log"

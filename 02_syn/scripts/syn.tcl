@@ -59,6 +59,14 @@ report_constraint -all_violators             > reports/violators.rpt
 report_reference                             > reports/reference.rpt
 
 # ------------------------------------------------------------------ outputs
+# Chip: before CTS (APR) the clock pad output drives every register clock pin,
+# so its computed delay is hundreds of ns and would swallow the clock in GLS.
+# Timing above uses an ideal clock (zero latency, chip.sdc), so the SDF gets
+# the same ideal clock: the clock pad arcs are annotated to 0.
+if {$TARGET == "chip"} {
+    set_annotated_delay -cell 0 -from [get_pins u_pad_clk/PAD] -to [get_pins u_pad_clk/C]
+    set_annotated_delay -cell 0 -from [get_pins u_pad_clk/IE]  -to [get_pins u_pad_clk/C]
+}
 write -format ddc     -hierarchy -output ${TOP}_syn.ddc
 write -format verilog -hierarchy -output ${TOP}_syn.v
 write_sdf -version 2.1 ${TOP}_syn.sdf
