@@ -82,3 +82,4 @@ docs/            規劃與說明文件（中文）
 ## 7. 參考文件
 - 規格：`background.pdf`
 - 架構規劃：`docs/architecture_plan.md`
+- 晶片層級（IO、pad、合成 / APR 流程）規劃：`docs/chip_io_plan.md`
