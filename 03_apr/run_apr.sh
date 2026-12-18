@@ -82,8 +82,10 @@ LOG=$RUN/apr.log
 SUM=$RUN/reports/summary.txt
 n_err=$(grep -c "^\*\*ERROR" "$LOG" 2>/dev/null)
 n_err=${n_err:-0}
-if [ ! -f "$SUM" ]; then
-    echo "APR FAILED : no summary written, see 03_apr/$LOG"
+# apr.tcl writes "done 1" as its last summary line; without it the script
+# stopped on an error part way through.
+if ! grep -q "^done 1" "$SUM" 2>/dev/null; then
+    echo "APR $STAGE FAILED (script stopped), see 03_apr/$LOG"
     grep -m 3 "^\*\*ERROR\|^Error\|invalid command" "$LOG" "$RUN/innovus.out" 2>/dev/null
     exit 1
 fi

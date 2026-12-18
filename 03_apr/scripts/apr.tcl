@@ -66,6 +66,7 @@ floorPlan -d $die $die $marg $marg $marg $marg
 
 # ------------------------------------------------------------------ pad ring
 # Map every signal pad to its top-level port (net on its PAD pin).
+unset -nocomplain pad_of pad_side
 array set pad_of {}
 foreach i [insts_of PDCDG_*] {
     set t [dbGet -e -p $i.instTerms.cellTerm.name PAD]
@@ -76,11 +77,12 @@ proc bus {name lo hi} {
     for {set b $lo} {$b <= $hi} {incr b} { lappend l "${name}\[$b\]" }
     return $l
 }
-# side lists (docs/chip_io_plan.md 5.2); power pads go in the middle
-set side(left)   [concat clk rst_n start in_valid [bus in_cmd 0 1] [bus in_data 0 7]]
-set side(bottom) [concat [bus in_data 8 15] busy out_valid [bus out_data 0 3]]
-set side(right)  [bus out_data 4 17]
-set side(top)    [bus out_data 18 31]
+# Ports per side (docs/chip_io_plan.md 5.2); power pads go in the middle.
+# Not named "side": Innovus already owns a global scalar of that name.
+set pad_side(left)   [concat clk rst_n start in_valid [bus in_cmd 0 1] [bus in_data 0 7]]
+set pad_side(bottom) [concat [bus in_data 8 15] busy out_valid [bus out_data 0 3]]
+set pad_side(right)  [bus out_data 4 17]
+set pad_side(top)    [bus out_data 18 31]
 
 set n_pad_missing 0
 set fd [open chip_top.io w]
@@ -93,7 +95,7 @@ foreach {corner_side corner_inst} {bottomleft corner_ll bottomright corner_lr to
 foreach s {left bottom right top} {
     puts $fd "    ($s"
     set names {}
-    foreach port $side($s) {
+    foreach port $pad_side($s) {
         if {[info exists pad_of($port)]} {
             lappend names $pad_of($port)
         } else {
@@ -214,5 +216,6 @@ sum rings        [llength [dbGet -e top.nets.sWires.shape ring]]
 sum stripes      [llength [dbGet -e top.nets.sWires.shape stripe]]
 sum conn_special $n_conn
 sum drc          $n_drc
+sum done         1
 close $SUM
 exit
