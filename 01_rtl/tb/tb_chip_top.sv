@@ -221,8 +221,10 @@ module tb_chip_top;
                 note($sformatf("%s cycle %0d: busy %b", tag, cyc, busy));
             else if (was_busy)
                 break;                       // busy fell: layer done
-            else if (cyc - start_cyc > 3)
-                note($sformatf("%s cycle %0d: busy never rose", tag, cyc));
+            else if (cyc - start_cyc > 3) begin
+                note($sformatf("%s: busy never rose (%0d cycles after start)", tag, cyc - start_cyc));
+                break;
+            end
             if (cyc - start_cyc > C_exp_cycles + 1000) begin
                 note($sformatf("%s: busy still high after %0d cycles", tag, cyc - start_cyc));
                 break;
