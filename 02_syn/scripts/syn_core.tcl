@@ -1,8 +1,8 @@
-# Design Compiler script for the core (conv_acc_top).
+# Design Compiler script for the core (conv_acc_core).
 # Called by 02_syn/run_syn.sh from 02_syn/core/; inputs come from the
 # environment: SYN_PERIOD (ns), STD_DB, SRAM_DB.
 
-set TOP     conv_acc_top
+set TOP     conv_acc_core
 set PERIOD  $env(SYN_PERIOD)
 set STD_DB  $env(STD_DB)
 set SRAM_DB $env(SRAM_DB)

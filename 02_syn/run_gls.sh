@@ -4,7 +4,7 @@
 # Script Name: run_gls.sh
 # Usage: bash run_gls.sh [period_ns] [simv plusargs...]
 # Description: Gate-level simulation (GLS 1) of the core netlist written by
-#              run_syn.sh, with its SDF, using 01_rtl/tb/tb_conv_acc_top.sv
+#              run_syn.sh, with its SDF, using 01_rtl/tb/tb_conv_acc_core.sv
 #              and the golden data of 00_sim. Runs from any directory; the
 #              simulation directory is 02_syn/gls/.
 # ==============================================================================
@@ -23,8 +23,8 @@ cd "$(dirname "$0")" || exit 1
 PERIOD=${1:-1.0}
 [ $# -gt 0 ] && shift
 ADFP_IP=${ADFP_IP:-/usr/cad/ADFP/Executable_Package/Collaterals/IP}
-NET=core/conv_acc_top_syn.v
-SDF=core/conv_acc_top_syn.sdf
+NET=core/conv_acc_core_syn.v
+SDF=core/conv_acc_core_syn.sdf
 
 # find_one <file name> : print the single match under ADFP_IP, or fail
 find_one() {
@@ -62,9 +62,9 @@ cd gls || exit 1
 vcs -full64 -sverilog +v2k \
     -timescale=1ns/1ps \
     +define+TB_CLK_PERIOD=$PERIOD \
-    ../$NET $LIBS ../../01_rtl/tb/tb_conv_acc_top.sv \
-    -top tb_conv_acc_top \
-    -sdf max:tb_conv_acc_top.dut:../$SDF \
+    ../$NET $LIBS ../../01_rtl/tb/tb_conv_acc_core.sv \
+    -top tb_conv_acc_core \
+    -sdf max:tb_conv_acc_core.dut:../$SDF \
     +neg_tchk \
     -o simv -l gls_compile.log > /dev/null
 if [ ! -x simv ]; then

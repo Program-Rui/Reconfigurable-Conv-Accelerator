@@ -1,6 +1,7 @@
 `default_nettype none
 
-// Layer controller (docs/architecture_plan.md section 7).
+// Layer controller (docs/architecture_plan.md section 7,
+// docs/chip_io_plan.md section 4: paced drain, option A).
 //
 // * start (while idle) latches the configuration and derives the static
 //   values used by the feeders; busy stays high until the done pulse.
@@ -8,15 +9,25 @@
 //   inner. The feeders sequence the reduction of a tile by themselves; the
 //   controller only issues tile_start and waits for ifmap_feeder.issue_last.
 // * Per tile (T0 = tile_start cycle, pc = cycles after issue_last at T0+RED):
-//     pc 17     : the last step updates PE(7,7)   (T0 + 4 + RED-1 + 14)
-//     pc 18..25 : drain, one output beat per cycle (row 7 first)
-//     pc 22     : tile_start of the next tile; its first step reaches
-//                 PE(0,0) at pc 26, after the drain
-//     pc 25     : next tile, or the done pulse in the following cycle
-//   so a tile takes RED + 22 cycles and a layer tiles * (RED + 22) + 5 cycles
-//   from start to done.
-// * Output beat of drain cycle d: pixel 8*pt + 7 - d, valid when < OH*OW;
-//   lanes j with 8*ot + j < Cout (Cin for DW).
+//     pc 17 : the last step updates PE(7,7) (T0 + 4 + RED-1 + 14); from the
+//             next cycle on the bottom row holds final results
+//   then the drain phase (state S_DRAIN), rows d = 0..7 (array row 7 - d,
+//   pixel 8*pt + 7 - d) one after the other:
+//     valid row   (pixel < OH*OW): lanes 0..L-1 are put out one per cycle
+//                 (out_lane selects the lane); drain is high in the cycle of
+//                 lane L-1 and shifts the array down by one row
+//     invalid row : one cycle with drain high, no output
+//   L = valid lanes of the channel tile (8, or (Cout-1) mod 8 + 1 for the last
+//   one; Cin for DW). While the array waits it holds its results by itself:
+//   the feeders stream zero operands between tiles (acc <= acc + 0).
+//   The cycle after the last drain starts the next tile (its first step
+//   reaches PE(0,0) four cycles later) or ends the layer with done.
+//   A tile takes RED + 18 + N_drain cycles, N_drain = valid rows * L +
+//   invalid rows; a layer takes the sum over the tiles + 1 cycles from start
+//   to done.
+// * Output: out_valid / out_last are registered; conv_acc_core registers
+//   acc_bottom lane out_lane in the same cycle, so the value appears together
+//   with out_valid. Order: pt, ot, row 7..0 (pixel descending), lane 0..L-1.
 module conv_ctrl (
     input  wire       clk,
     input  wire       rst_n,
@@ -48,15 +59,14 @@ module conv_ctrl (
     input  wire       issue_last,
     // array drain and output stream control
     output reg        drain,
+    output reg  [2:0] out_lane,       // lane of acc_bottom to register this cycle
     output reg        out_valid,
-    output reg  [7:0] out_pixel,
-    output reg  [5:0] out_oc_base,
-    output reg  [7:0] out_lane_mask,
     output reg        out_last
 );
-    localparam [1:0] S_IDLE = 2'd0;
-    localparam [1:0] S_FEED = 2'd1;
-    localparam [1:0] S_POST = 2'd2;
+    localparam [1:0] S_IDLE  = 2'd0;
+    localparam [1:0] S_FEED  = 2'd1;
+    localparam [1:0] S_POST  = 2'd2;
+    localparam [1:0] S_DRAIN = 2'd3;
 
     // ---------------------------------------------------------------- configuration
     wire       k3_n   = (cfg_mode != 2'd2);
@@ -66,7 +76,7 @@ module conv_ctrl (
     wire [5:0] ocn_m1 = ocn - 6'd1;
 
     reg  [1:0] ot_last;       // number of channel tiles - 1
-    reg  [7:0] oc_mask;       // valid lanes of the last channel tile
+    reg  [2:0] oc_lane_last;  // last valid lane of the last channel tile
     reg  [8:0] num_pix;       // OH * OW
 
     always @(posedge clk) begin
@@ -80,8 +90,8 @@ module conv_ctrl (
             lc_ow      <= cfg_w + {3'd0, cfg_pad, 1'b0} - {3'd0, k3_n, 1'b0};
             lc_cg_last <= cin_m1[4:3];
             lc_ch_mask <= (cfg_cin[2:0] == 3'd0) ? 8'hFF : ((8'h01 << cfg_cin[2:0]) - 8'h01);
-            ot_last    <= ocn_m1[4:3];
-            oc_mask    <= (ocn[2:0] == 3'd0) ? 8'hFF : ((8'h01 << ocn[2:0]) - 8'h01);
+            ot_last      <= ocn_m1[4:3];
+            oc_lane_last <= ocn_m1[2:0];
         end
     end
 
@@ -96,17 +106,25 @@ module conv_ctrl (
     reg  [4:0] pc;
     reg  [4:0] pt;
     reg  [1:0] ot;
+    reg  [2:0] row;           // drain row d (array row 7 - d)
 
     wire       ot_end    = (ot == ot_last);
     wire [5:0] pt_inc    = {1'b0, pt} + 6'd1;
     wire       pt_end    = ({pt_inc, 3'b000} >= num_pix);
     wire       last_tile = ot_end & pt_end;
     wire [1:0] ot_next   = ot_end ? 2'd0 : ot + 2'd1;
+    wire [2:0] lane_last = ot_end ? oc_lane_last : 3'd7;
 
-    // Drain beat d = pc - 17 is prepared in cycle pc (17..24) and presented in pc + 1.
-    wire       beat      = (state == S_POST) && (pc >= 5'd17) && (pc <= 5'd24);
-    wire [2:0] beat_d    = pc[2:0] - 3'd1;
-    wire [7:0] beat_pix  = {pt, ~beat_d};
+    // Drain phase: current row / lane, and the ones of the next cycle (drain
+    // is registered, so it is decided one cycle ahead).
+    wire       in_drain  = (state == S_DRAIN);
+    wire       row_ok    = ({1'b0, pt, ~row} < num_pix);
+    wire       row_end   = (row == 3'd7);
+    wire [2:0] row_nx    = in_drain ? (drain ? row + 3'd1 : row) : 3'd0;
+    wire [2:0] lane_nx   = (in_drain & ~drain) ? out_lane + 3'd1 : 3'd0;
+    wire       row_ok_nx = ({1'b0, pt, ~row_nx} < num_pix);
+    wire       drain_nx  = ((state == S_POST && pc == 5'd17) || (in_drain && !(drain && row_end)))
+                         & (~row_ok_nx | (lane_nx == lane_last));
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -120,6 +138,8 @@ module conv_ctrl (
             tile_start  <= 1'b0;
             tile_new_pt <= 1'b0;
             tile_cg     <= 2'd0;
+            row         <= 3'd0;
+            out_lane    <= 3'd0;
             drain       <= 1'b0;
             out_valid   <= 1'b0;
             out_last    <= 1'b0;
@@ -127,9 +147,11 @@ module conv_ctrl (
             done        <= 1'b0;
             layer_start <= 1'b0;
             tile_start  <= 1'b0;
-            drain       <= beat;
-            out_valid   <= beat & ({1'b0, beat_pix} < num_pix);
-            out_last    <= beat & last_tile & (beat_d == 3'd7);
+            drain       <= drain_nx;
+            row         <= row_nx;
+            out_lane    <= lane_nx;
+            out_valid   <= in_drain & row_ok;
+            out_last    <= in_drain & row_ok & last_tile & row_end & (out_lane == lane_last);
 
             case (state)
                 S_IDLE: begin
@@ -150,21 +172,23 @@ module conv_ctrl (
                         pc    <= 5'd1;
                     end
                 end
-                default: begin   // S_POST
+                S_POST: begin
                     pc <= pc + 5'd1;
-                    if (pc == 5'd21 && !last_tile) begin
-                        tile_start  <= 1'b1;
-                        tile_new_pt <= ot_end;
-                        tile_cg     <= ot_next;
-                    end
-                    if (pc == 5'd25) begin
+                    if (pc == 5'd17)
+                        state <= S_DRAIN;
+                end
+                default: begin   // S_DRAIN
+                    if (drain && row_end) begin
                         if (last_tile) begin
                             state <= S_IDLE;
                             busy  <= 1'b0;
                             done  <= 1'b1;
                         end else begin
-                            state <= S_FEED;
-                            ot    <= ot_next;
+                            state       <= S_FEED;
+                            tile_start  <= 1'b1;
+                            tile_new_pt <= ot_end;
+                            tile_cg     <= ot_next;
+                            ot          <= ot_next;
                             if (ot_end)
                                 pt <= pt + 5'd1;
                         end
@@ -172,13 +196,6 @@ module conv_ctrl (
                 end
             endcase
         end
-    end
-
-    // Output beat side information (data registers, qualified by out_valid).
-    always @(posedge clk) begin
-        out_pixel     <= beat_pix;
-        out_oc_base   <= {1'b0, ot, 3'b000};
-        out_lane_mask <= ot_end ? oc_mask : 8'hFF;
     end
 endmodule
 

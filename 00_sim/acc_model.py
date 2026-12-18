@@ -28,12 +28,13 @@ IFMAP_ADDR_BITS = 10
 WEIGHT_ADDR_BITS = 11
 
 MODE_CODE = {'std': 0, 'dw': 1, 'pw': 2}
-# Cycle count of the RTL (docs/architecture_plan.md sections 7.4 and 8):
-# every tile takes RED + TILE_OVERHEAD cycles (feeder latency 4, skew 2(N-1),
-# drain N, minus the 4 cycles the next tile overlaps the drain), plus
-# LAYER_OVERHEAD from start to done.
-TILE_OVERHEAD = 4 + 2 * (N - 1) + N - 4
-LAYER_OVERHEAD = 5
+# Cycle count of the RTL with the paced output stream (docs/chip_io_plan.md
+# section 4.2): every tile takes RED + TILE_OVERHEAD + N_drain cycles
+# (feeder latency 4, skew 2(N-1), the cycle after the last drain), with
+# N_drain = valid rows * valid lanes + invalid rows, plus LAYER_OVERHEAD from
+# start to done.
+TILE_OVERHEAD = 4 + 2 * (N - 1)
+LAYER_OVERHEAD = 1
 
 
 def ceil_div(a, b):
@@ -98,7 +99,14 @@ class LayerConfig(object):
 
     @property
     def est_cycles(self):
-        return self.num_tiles * (self.red + TILE_OVERHEAD) + LAYER_OVERHEAD
+        noc = self.cin if self.mode == 'dw' else self.cout
+        total = LAYER_OVERHEAD
+        for pt in range(self.num_pixel_tiles):
+            rows = min(N, self.num_pixels - N * pt)
+            for ot in range(self.num_oc_tiles):
+                lanes = min(N, noc - N * ot)
+                total += self.red + TILE_OVERHEAD + rows * lanes + (N - rows)
+        return total
 
     @property
     def weight_words(self):

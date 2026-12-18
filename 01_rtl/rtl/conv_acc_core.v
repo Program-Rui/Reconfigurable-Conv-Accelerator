@@ -1,18 +1,18 @@
 `default_nettype none
 
-// Reconfigurable convolution accelerator, top level
-// (docs/architecture_plan.md sections 1, 6, 7).
+// Reconfigurable convolution accelerator core, level 1 of the chip
+// (docs/architecture_plan.md sections 1, 6, 7; docs/chip_io_plan.md section 4).
 //
 //   host ports -> IFMAP / WEIGHT SRAM (written only while busy = 0)
 //   start      -> conv_ctrl runs every tile of the layer:
 //                 ifmap_feeder / weight_feeder -> pe_array (8x8, output stationary)
-//   drain      -> output stream, one pixel x 8 output channels per cycle,
-//                 no backpressure
+//   drain      -> output stream, one INT32 per cycle, no backpressure
 //
-// Output beat: out_data lane j (bits [32j+31:32j]) is the INT32 result of
-// output channel out_oc_base + j at flattened output pixel out_pixel
-// (oy * OW + ox); only lanes with out_lane_mask[j] = 1 are real outputs.
-module conv_acc_top (
+// Output stream: out_data is one result when out_valid = 1, in the order
+//   for pt, for ot (channel tile), for pixel 8*pt+7 down to 8*pt (< OH*OW),
+//   for lane 0..L-1: y[pixel][8*ot + lane]   (pixel = oy * OW + ox)
+// out_last marks the final result of the layer; done is high in the same cycle.
+module conv_acc_core (
     input  wire         clk,
     input  wire         rst_n,
     // layer configuration (sampled with start)
@@ -34,10 +34,7 @@ module conv_acc_top (
     input  wire [63:0]  host_weight_wdata,
     // output stream
     output wire         out_valid,
-    output wire [255:0] out_data,
-    output wire [7:0]   out_lane_mask,
-    output wire [7:0]   out_pixel,
-    output wire [5:0]   out_oc_base,
+    output reg  [31:0]  out_data,
     output wire         out_last
 );
     // ---------------------------------------------------------------- controller
@@ -49,6 +46,7 @@ module conv_acc_top (
     wire [1:0] tile_cg;
     wire       issue_valid, issue_last;
     wire       drain;
+    wire [2:0] out_lane;
 
     conv_ctrl u_ctrl (
         .clk          (clk),
@@ -77,10 +75,8 @@ module conv_acc_top (
         .tile_cg      (tile_cg),
         .issue_last   (issue_last),
         .drain        (drain),
+        .out_lane     (out_lane),
         .out_valid    (out_valid),
-        .out_pixel    (out_pixel),
-        .out_oc_base  (out_oc_base),
-        .out_lane_mask(out_lane_mask),
         .out_last     (out_last)
     );
 
@@ -175,6 +171,8 @@ module conv_acc_top (
     );
 
     // ---------------------------------------------------------------- PE array
+    wire [255:0] acc_bottom;
+
     pe_array #(
         .N         (8),
         .DATA_WIDTH(8),
@@ -186,8 +184,15 @@ module conv_acc_top (
         .first_left(first_left),
         .weight_top(weight_top),
         .drain     (drain),
-        .acc_bottom(out_data)
+        .acc_bottom(acc_bottom)
     );
+
+    // ---------------------------------------------------------------- output (PISO)
+    // 8:1 lane select of the bottom row, registered (no reset: qualified by
+    // out_valid, which conv_ctrl registers in the same cycle).
+    always @(posedge clk) begin
+        out_data <= acc_bottom[out_lane*32 +: 32];
+    end
 endmodule
 
 `default_nettype wire
