@@ -1,6 +1,6 @@
 # APR 規劃（P8，Innovus）
 
-> 狀態：**草稿**，待使用者審閱。§9 的待確認事項確定後才開始實作。
+> 狀態：**已接受**（使用者，2026-12-18：「接受，照建議做」）。§9-1 的 collateral 路徑在 P8a 開始時確認。
 > 前置文件：`docs/chip_io_plan.md`（晶片三級架構、pad 配置 §5、流程 §6）。
 
 ---
@@ -142,8 +142,8 @@ CTS 之後，clock 從 `clk` 接腳經過 clock pad 再經過 clock tree 才到 
 
 ## 9. 待確認事項
 1. **ADFP 的 APR collateral**：tech LEF、stdcell / SRAM 的 LEF、Liberty `.lib`、QRC tech file 的位置，以及是否有 Innovus 的範例設定（例如 `.tlef`、`*.view`、layer map）。
-2. **是否要減少 pad 以縮小 die**（§2.1，pad-limited）：
+2. ~~是否要減少 pad 以縮小 die~~：**採方案 1，維持 64 顆 pad**（使用者確認）。原本的選項：
    - 方案 1（建議，維持現狀）：64 顆 pad，die 約 628 × 628 µm。P7 已驗證，不需改動。
    - 方案 2：`out_data` 改 16 bit（每個 INT32 分 2 拍送出）、`in_data` 改 8 bit，訊號 pad 56 → 34、總數約 42、每邊 11 顆，die 約 463 × 463 µm（面積約 −46%）。代價：輸出串流變成 2 cycle 一筆（max case 多 8,192 cycle：`max_std` +17%、`max_dw` +42%、`max_pw` +56%），載入資料的時間加倍；P7 的 `conv_acc_io` / core 輸出 / testbench 要重做與重新驗證。
-3. **§5 的 IO 時序修改**是否同意（testbench 取樣時間與 `chip.sdc` 輸出約束）。
-4. APR 時脈週期：先用 1.0 ns；若 post-route 收斂不了，是否接受放寬（例如 1.1–1.2 ns）。
+3. ~~§5 的 IO 時序修改~~：**同意**，於 P8a 實作。
+4. ~~APR 時脈週期~~：先用 1.0 ns；post-route 收斂不了時**可放寬到 1.1–1.2 ns**（使用者確認）。
