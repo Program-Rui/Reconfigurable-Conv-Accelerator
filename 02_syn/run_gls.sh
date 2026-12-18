@@ -62,7 +62,13 @@ echo "SRAM_V : $SRAM_V"
 LIBS=""
 for f in $STD_V $SRAM_V; do LIBS="$LIBS -v $f"; done
 if [ "$TARGET" = chip ]; then
-    if [ -z "$IO_V" ]; then IO_V=$(find_one N16ADFP_StdIO.v) || exit 1; fi
+    if [ -z "$IO_V" ]; then
+        IO_V=$(find_one N16ADFP_StdIO.v) || {
+            echo "Verilog files under the stdio directory (pick one with setenv IO_V):" >&2
+            find "$ADFP_IP" -path "*StdIO*" -name "*.v" 2>/dev/null | sed 's/^/  /' >&2
+            exit 1
+        }
+    fi
     echo "IO_V   : $IO_V"
     LIBS="$LIBS -v $IO_V"
 fi

@@ -56,7 +56,7 @@ echo "STD_DB  : $STD_DB"
 echo "SRAM_DB : $SRAM_DB"
 IO_DB=${IO_DB:-}
 if [ "$TARGET" = chip ]; then
-    if [ -z "$IO_DB" ]; then IO_DB=$(find_one "N16ADFP_StdIO*tt*.db") || exit 1; fi
+    if [ -z "$IO_DB" ]; then IO_DB=$(find_one N16ADFP_StdIOtt0p8v1p8v25c.db) || exit 1; fi
     echo "IO_DB   : $IO_DB"
 fi
 

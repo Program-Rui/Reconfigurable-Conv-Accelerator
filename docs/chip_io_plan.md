@@ -196,7 +196,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 | 右 | `out_data[17:4]` |
 | 上 | `out_data[31:18]` |
 
-- 每邊用哪一種方向（`_H` 或 `_V`）依 LEF 的 SIZE 決定：pad 要把長邊朝向晶片內部，所以左右兩邊用「寬大於高」的那一種，上下兩邊用另一種。**先暫定左右 `_H`、上下 `_V`**，以使用者回報的 LEF 尺寸確認後再修正（只影響 `chip_top.v` 的 cell 名稱）。
+- LEF（使用者查詢）：`PDCDG_H` 與 `PDCDG_V` 的 SIZE 都是 33.024 × 49.968 µm，差別在 `PDCDG_H` 允許 `R90` 旋轉、使用 `N16ADFP_StdIO_pad_h` site，`PDCDG_V` 只允許 `X Y` 鏡射、使用 `N16ADFP_StdIO_pad_v` site。FinFET 製程的電晶體方向不能隨意旋轉，所以兩種 cell 分別給兩個方向的邊用：不旋轉就放得上的上下兩邊用 `_V`，要轉 90° 的左右兩邊用 `_H`（與 `chip_top.v` 一致）。兩者面積相同，合成結果不受影響；P8 依 floorplan 的 IO site 最後確認，若相反只需互換 cell 名稱。
 - 實際的 pad 順序在 APR 的 IO 配置檔決定；netlist 只需要每顆 pad 的方向正確。
 
 ### 5.3 netlist 與模擬
@@ -221,7 +221,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 - 合成 ① 用來找 core 的最高頻率與面積（最佳化都在這一步做）；合成 ② 使用相同的時脈週期，再加上 IO delay。
 - 目錄：`02_syn/core/`、`02_syn/chip/`、`03_apr/`；腳本與 `run_rtl.sh` 相同的原則，每個腳本只做一件事。
 - 腳本（P7）：合成與 GLS 共用同一組腳本，以第一個參數選擇對象。
-  - `bash 02_syn/run_syn.sh [core|chip] [period]`：預設 `core`；`chip` 時多搜尋 stdio 的 `.db`（`N16ADFP_StdIO*tt*.db`，可用 `IO_DB` 指定），SDC 用 `scripts/chip.sdc`，對所有 pad 設 `dont_touch`。DC 腳本改名為 `scripts/syn.tcl`（core 與 chip 共用）。
+  - `bash 02_syn/run_syn.sh [core|chip] [period]`：預設 `core`；`chip` 時多搜尋 stdio 的 `.db`（`N16ADFP_StdIOtt0p8v1p8v25c.db`，使用者確認；可用 `IO_DB` 指定），SDC 用 `scripts/chip.sdc`，對所有 pad 設 `dont_touch`。DC 腳本改名為 `scripts/syn.tcl`（core 與 chip 共用）。
   - `bash 02_syn/run_gls.sh [core|chip] [period] [plusargs]`：`chip` 時多加 stdio 的 Verilog 模型（`N16ADFP_StdIO.v`，可用 `IO_V` 指定），testbench 為 `tb_chip_top`；模擬目錄為 `02_syn/gls_core/`、`02_syn/gls_chip/`。
 - testbench 不需要切換：GLS 直接把 netlist 換成 RTL 的同名 module，時脈週期由 `+define+TB_CLK_PERIOD` 帶入；golden data 相同。
 
@@ -251,5 +251,5 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 ## 9. 待確認事項
 1. ~~pad 總數上限~~：沒有上限（已確認）。
 2. ~~stdcell 的 `.db`~~：`N16ADFP_StdCelltt0p8v25c.db`（已確認；路徑由合成腳本自動搜尋）。
-3. ~~stdio 的 pad cell 名稱與腳位~~：見 §5.1（已確認）。仍待確認：`_H` / `_V` 的 LEF 尺寸（決定每邊用哪一種）、stdio `.db` 與 Verilog 模型的檔名、電源 pad 數量規則。
+3. ~~stdio 的 pad cell 名稱與腳位~~：見 §5.1（已確認）。LEF 尺寸與 `.db`（§5.2、§6）也已確認。仍待確認：stdio Verilog 模型的檔名（GLS ②）、電源 pad 數量規則（P8）。
 4. APR 工具與 ADFP 的 flow 範本（P8 需要）。
