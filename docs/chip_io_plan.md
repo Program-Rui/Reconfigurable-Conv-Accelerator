@@ -203,7 +203,7 @@ for pt in 0 .. ceil(P/8)-1            # pixel tile
 | 階段 | 分支 | 內容 | 完成條件 |
 |---|---|---|---|
 | P5 | `feature/synthesis` | SRAM 拼接；core 的 DC 腳本與 SDC；合成 ①、GLS ① 流程（以目前的 core 建立 baseline） | **已完成**（PR #9）：1.0 ns `SYN CLEAN`、52,452.8 µm²、GLS ① 22/22（`architecture_plan.md` §9.3.1） |
-| P6 | `feature/output-stream` | 方案 A：`conv_ctrl` 節奏化 drain、core 改名與介面變更、core testbench 更新；重跑合成 ① / GLS ① | VCS 與 GLS ① PASS（RTL 已實作；Python 逐 cycle 模型 21 個 case 兩次執行皆通過，cycle 數與 §4.4 相同） |
+| P6 | `feature/output-stream` | 方案 A：`conv_ctrl` 節奏化 drain、core 改名與介面變更、core testbench 更新；重跑合成 ① / GLS ① | **已完成**：RTL `tb_conv_acc_core` 22/22、合成 ① 1.0 ns `SYN CLEAN`、GLS ① 22/22（使用者回報，2026-12-18） |
 | P7 | `feature/chip-io` | `conv_acc_io`、`chip_top`（pad）、chip testbench；合成 ②、GLS ② | RTL 與 GLS ② PASS |
 | P8 | `feature/apr` | 整顆晶片 APR、DRC / LVS、GLS ③ | 完成後 **`dev` 合併進 `main`** |
 
