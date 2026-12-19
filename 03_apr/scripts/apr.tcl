@@ -72,7 +72,11 @@ unset -nocomplain pad_of pad_side
 array set pad_of {}
 foreach i [insts_of PDCDG_*] {
     set t [dbGet -e -p2 $i.instTerms.cellTerm.name PAD]
-    if {$t ne ""} { set pad_of([dbGet $t.net.name]) [dbGet $i.name] }
+    # dbGet returns Tcl lists: a bit-blasted name such as in_data[3] comes
+    # back braced, so take the element, not the list
+    if {$t ne ""} {
+        set pad_of([lindex [dbGet [lindex $t 0].net.name] 0]) [lindex [dbGet $i.name] 0]
+    }
 }
 proc bus {name lo hi} {
     set l {}
@@ -191,12 +195,29 @@ sroute -connect {blockPin padPin corePin floatingStripe} -nets {VDD VSS} \
 saveDesign 02_power.enc
 
 # ------------------------------------------------------------------ checks
+# "type:count" of the current markers, most frequent first (at most 4)
+proc marker_tally {} {
+    if {[catch {dbGet -e top.markers.subType} types] || $types eq ""} {
+        if {[catch {dbGet -e top.markers.type} types]} { return "n/a" }
+    }
+    set cnt [dict create]
+    foreach t $types { dict incr cnt $t }
+    set l {}
+    foreach {t n} $cnt { lappend l [list $t $n] }
+    set out {}
+    foreach e [lrange [lsort -integer -decreasing -index 1 $l] 0 3] {
+        lappend out "[lindex $e 0]:[lindex $e 1]"
+    }
+    return [join $out ", "]
+}
 clearDrc
 verifyConnectivity -type special -noAntenna -error 100000 -report reports/conn_special.rpt
 set n_conn [llength [dbGet -e top.markers]]
+sum conn_types [marker_tally]
 clearDrc
 verify_drc -limit 100000 -report reports/drc.rpt
 set n_drc [llength [dbGet -e top.markers]]
+sum drc_types [marker_tally]
 
 # ------------------------------------------------------------------ summary
 proc n_placed {insts} {

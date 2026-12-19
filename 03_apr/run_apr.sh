@@ -92,10 +92,12 @@ fi
 get() { awk -v k="$1" '$1 == k {$1 = ""; sub(/^ /, ""); print; exit}' "$SUM"; }
 echo "APR $STAGE : period $PERIOD ns"
 echo "  die    : $(get die) um, core box $(get core)"
-echo "  pads   : placed $(get pads_placed) of $(get pads_total) (signal + power + corner), io fillers $(get io_fillers)"
+echo "  pads   : placed $(get pads_placed) of $(get pads_total) (signal + power + corner), io fillers $(get io_fillers), ports without pad $(get pads_missing)"
 echo "  srams  : placed $(get srams_placed) of $(get srams_total)"
 echo "  power  : layers $(get power_layers), rings $(get rings), stripes $(get stripes)"
 echo "  checks : innovus errors $n_err, power connectivity $(get conn_special), drc $(get drc)"
+[ "$(get conn_special)" = "0" ] || echo "           connectivity by type: $(get conn_types)"
+[ "$(get drc)" = "0" ]          || echo "           drc by type         : $(get drc_types)"
 ok=1
 [ "$n_err" -eq 0 ] || ok=0
 [ "$(get pads_placed)" = "$(get pads_total)" ] || ok=0
