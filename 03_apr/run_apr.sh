@@ -71,11 +71,17 @@ NETLIST=$(cd "$(dirname "$NETLIST")" && pwd)/$(basename "$NETLIST")
 
 export APR_STAGE="$STAGE" APR_PERIOD="$PERIOD" NETLIST \
        TECH_LEF STD_LEF SRAM_LEF IO_LEF STD_LIB SRAM_LIB IO_LIB QRC_WORST QRC_BEST
-echo "Running innovus ($STAGE, period $PERIOD ns), log: 03_apr/$RUN/apr.log ..."
+# Time limit (seconds) for the whole Innovus run; override with APR_TIMEOUT.
+APR_TIMEOUT=${APR_TIMEOUT:-3600}
+TLIM=""
+command -v timeout > /dev/null && TLIM="timeout $APR_TIMEOUT"
+echo "Running innovus ($STAGE, period $PERIOD ns, limit ${APR_TIMEOUT} s), log: 03_apr/$RUN/apr.log ..."
+echo "  progress: grep APR-STEP 03_apr/$RUN/apr.log"
 # stdin from /dev/null: if the script stops on a Tcl error, Innovus exits
 # instead of waiting at its prompt.
-( cd "$RUN" && innovus -no_gui -overwrite -log apr -files ../scripts/apr.tcl \
+( cd "$RUN" && $TLIM innovus -no_gui -overwrite -log apr -files ../scripts/apr.tcl \
       < /dev/null > innovus.out 2>&1 )
+rc=$?
 
 # ------------------------------------------------------------------ summary
 LOG=$RUN/apr.log
@@ -85,7 +91,12 @@ n_err=${n_err:-0}
 # apr.tcl writes "done 1" as its last summary line; without it the script
 # stopped on an error part way through.
 if ! grep -q "^done 1" "$SUM" 2>/dev/null; then
-    echo "APR $STAGE FAILED (script stopped), see 03_apr/$LOG"
+    last=$(awk '$1 == "step" {s = $2} END {print s}' "$SUM" 2>/dev/null)
+    if [ "$rc" -eq 124 ]; then
+        echo "APR $STAGE FAILED (time limit ${APR_TIMEOUT} s hit in step ${last:-?}), see 03_apr/$LOG"
+    else
+        echo "APR $STAGE FAILED (script stopped in step ${last:-?}), see 03_apr/$LOG"
+    fi
     grep -m 3 "^\*\*ERROR\|^Error\|invalid command" "$LOG" "$RUN/innovus.out" 2>/dev/null
     exit 1
 fi

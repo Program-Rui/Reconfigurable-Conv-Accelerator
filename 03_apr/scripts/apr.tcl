@@ -15,6 +15,12 @@ proc sum {key value} {
     puts $SUM "$key $value"
     flush $SUM
 }
+# progress marker: apr.log and the summary show the last step reached, so a
+# run that stops or is killed by the time limit says where it was
+proc step {name} {
+    puts "APR-STEP $name [clock format [clock seconds] -format %H:%M:%S]"
+    sum step $name
+}
 
 # ------------------------------------------------------------------ constraints
 # Same as 02_syn/scripts/chip.sdc without the DC-only commands. The clock is
@@ -39,6 +45,7 @@ set init_lef_file  [list $::env(TECH_LEF) $::env(STD_LEF) $::env(SRAM_LEF) $::en
 set init_mmmc_file ../scripts/mmmc.tcl
 set init_pwr_net   {VDD VDDPST}
 set init_gnd_net   {VSS}
+step init_design
 init_design
 setDesignMode -process 16
 
@@ -64,6 +71,7 @@ set cor_h [cell_h PCORNER]
 set cor   [expr {max($cor_w, $cor_h, $pad_d)}]
 set die   [expr {ceil(2 * $cor + $PADS_PER_SIDE * $pad_w + $PAD_GAP)}]
 set marg  [expr {$cor + $CORE_GAP}]
+step floorplan
 floorPlan -d $die $die $marg $marg $marg $marg
 
 # ------------------------------------------------------------------ pad ring
@@ -116,6 +124,7 @@ foreach s {left bottom right top} {
 }
 puts $fd ")"
 close $fd
+step pad_ring
 loadIoFile chip_top.io
 
 addIoFiller -cell {PFILLER10080 PFILLER01008 PFILLER00048 PFILLER00001} -prefix iofill
@@ -152,6 +161,7 @@ place_row [lsort -command {apply {{a b} {string compare [dbGet $a.name] [dbGet $
     [expr {$cy0 + $MACRO_GAP}] R0
 place_row [lsort -command {apply {{a b} {string compare [dbGet $a.name] [dbGet $b.name]}}} $weight_srams] \
     [expr {$cy1 - $MACRO_GAP}] MX
+step srams
 addHaloToBlock 2 2 2 2 -allBlock
 saveDesign 01_floorplan.enc
 
@@ -179,19 +189,32 @@ foreach l $rlayers {
 }
 sum power_layers "$H/$V (bottom $BOT, top $TOP)"
 
+step ring
 addRing -nets {VDD VSS} -type core_rings -follow core \
     -layer [list top $H bottom $H left $V right $V] \
     -width 3 -spacing 1.5 -offset 1.5
 
+step stripes
 setAddStripeMode -stacked_via_bottom_layer $BOT -stacked_via_top_layer $TOP
 addStripe -nets {VDD VSS} -layer $V -direction vertical \
     -width 2 -spacing 1 -set_to_set_distance 50 -start_from left -start_offset 20
 addStripe -nets {VDD VSS} -layer $H -direction horizontal \
     -width 2 -spacing 1 -set_to_set_distance 50 -start_from bottom -start_offset 20
 
-sroute -connect {blockPin padPin corePin floatingStripe} -nets {VDD VSS} \
-    -layerChangeRange [list $BOT $TOP] -targetViaLayerRange [list $BOT $TOP] \
-    -allowJogging 1 -allowLayerChange 1
+# sroute in three passes. Pad pins: only the core supply pads. Every signal
+# pad also has VDD / VSS pins, but those are carried around the ring by pad
+# and filler abutment; routing all of them to the core ring is the likely
+# reason a run with every pad placed did not finish in hours.
+set SR_OPT [list -nets {VDD VSS} -layerChangeRange [list $BOT $TOP] \
+    -targetViaLayerRange [list $BOT $TOP] -allowJogging 1 -allowLayerChange 1]
+step sroute_core
+sroute -connect {corePin floatingStripe} {*}$SR_OPT
+step sroute_block
+sroute -connect {blockPin} {*}$SR_OPT
+step sroute_pad
+set vdd_pads {}
+foreach i [insts_of PVDD1*] { lappend vdd_pads [lindex [dbGet $i.name] 0] }
+sroute -connect {padPin} -inst $vdd_pads {*}$SR_OPT
 saveDesign 02_power.enc
 
 # ------------------------------------------------------------------ checks
@@ -211,10 +234,12 @@ proc marker_tally {} {
     return [join $out ", "]
 }
 clearDrc
+step check_conn
 verifyConnectivity -type special -noAntenna -error 100000 -report reports/conn_special.rpt
 set n_conn [llength [dbGet -e top.markers]]
 sum conn_types [marker_tally]
 clearDrc
+step check_drc
 verify_drc -limit 100000 -report reports/drc.rpt
 set n_drc [llength [dbGet -e top.markers]]
 sum drc_types [marker_tally]
