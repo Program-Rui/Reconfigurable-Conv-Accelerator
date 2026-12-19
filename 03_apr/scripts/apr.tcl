@@ -187,7 +187,13 @@ set V ""
 foreach l $rlayers {
     if {[string match -nocase h* [dbGet $l.direction]]} { set H [dbGet $l.name] } else { set V [dbGet $l.name] }
 }
+# lower of the two power-grid layers (rlayers is ordered bottom to top)
+set names {}
+foreach l $rlayers { lappend names [dbGet $l.name] }
+set PG_LO [expr {[lsearch $names $H] < [lsearch $names $V] ? $H : $V}]
 sum power_layers "$H/$V (bottom $BOT, top $TOP)"
+# one copy of a repeated power-planner warning is enough in the log
+catch {setMessageLimit 20 IMPPP 570}
 
 step ring
 addRing -nets {VDD VSS} -type core_rings -follow core \
@@ -195,20 +201,26 @@ addRing -nets {VDD VSS} -type core_rings -follow core \
     -width 3 -spacing 1.5 -offset 1.5
 
 step stripes
-setAddStripeMode -stacked_via_bottom_layer $BOT -stacked_via_top_layer $TOP
+# Stripes only via to each other and to the ring ($PG_LO..$TOP). With the via
+# stack reaching down to $BOT, addStripe kept retrying blocked VIA7 cuts at
+# the ring (IMPPP-570) and did not finish; the rails get their vias from
+# editPowerVia after sroute instead.
+setAddStripeMode -stacked_via_bottom_layer $PG_LO -stacked_via_top_layer $TOP
 addStripe -nets {VDD VSS} -layer $V -direction vertical \
     -width 2 -spacing 1 -set_to_set_distance 50 -start_from left -start_offset 20
 addStripe -nets {VDD VSS} -layer $H -direction horizontal \
     -width 2 -spacing 1 -set_to_set_distance 50 -start_from bottom -start_offset 20
 
-# sroute in three passes. Pad pins: only the core supply pads. Every signal
-# pad also has VDD / VSS pins, but those are carried around the ring by pad
-# and filler abutment; routing all of them to the core ring is the likely
-# reason a run with every pad placed did not finish in hours.
+# sroute in passes. Pad pins: only the core supply pads; the VDD / VSS pins
+# of the signal pads are joined around the ring by pad and filler abutment.
 set SR_OPT [list -nets {VDD VSS} -layerChangeRange [list $BOT $TOP] \
     -targetViaLayerRange [list $BOT $TOP] -allowJogging 1 -allowLayerChange 1]
 step sroute_core
 sroute -connect {corePin floatingStripe} {*}$SR_OPT
+step rail_vias
+# vias from the $BOT followpins up to the stripes that cross them
+editPowerVia -add_vias 1 -orthogonal_only 1 -nets {VDD VSS} \
+    -bottom_layer $BOT -top_layer $TOP
 step sroute_block
 sroute -connect {blockPin} {*}$SR_OPT
 step sroute_pad
